@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Node / build
+node_modules/
+frontend/dist/
+dist/
+
+# Dados locais (nunca commitar banco ou dados reais)
+*.db
+backend/data/
+data/
+logs/
+*.log
+
+.DS_Store
+
+# Capturas da POC e segredos locais (nunca versionar)
+capturas.jsonl
+.env
+.env.*
+!.env.example

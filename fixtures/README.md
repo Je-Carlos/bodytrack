@@ -1,0 +1,3 @@
+# Fixtures sintéticas
+`ble_sessions.jsonl` simula um dispositivo fictício: sessão completa de 80 kg/410 Ω (peso estável em t=22, impedância em t=44, remoção t=50), retransmissão idêntica isolada t=51, nova sessão de 80 kg sem BIA (t=80–100), e ciclo interrompido sem estabilidade (t=130–135). Resultado esperado: duas medições, primeira com impedância, segunda null, nenhum terceiro registro. O identificador e os timestamps são fictícios. Não é evidência de novos testes físicos. O relógio interno hipotético não deve ser usado como data da medição.
+`scientific_vectors.json` usa perfil fictício e valores de referência da especificação científica. Wu é vetor matemático experimental, não autorização para ativação em produção. RFM é opcional. Testes devem usar banco isolado.

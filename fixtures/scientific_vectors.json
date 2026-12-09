@@ -1,0 +1,29 @@
+{
+  "synthetic": true,
+  "inputs": {
+    "weight_kg": 80,
+    "height_cm": 175,
+    "age_years": 25,
+    "sex_parameter": "male",
+    "impedance_ohm": 410,
+    "waist_cm": 85
+  },
+  "expected": {
+    "BMI_V1": 26.122448979591837,
+    "MIFFLIN_ST_JEOR_1990_V1": 1773.75,
+    "WU_FOOT_TO_FOOT_2015_V1": {
+      "ffm_kg": 63.52987804878049,
+      "fm_kg": 16.47012195121951,
+      "bf_pct": 20.58765243902439,
+      "experimental": true
+    },
+    "RFM_WOOLCOTT_2018_V1": 22.823529411764703
+  },
+  "missing_impedance": {
+    "ffm_kg": null,
+    "fm_kg": null,
+    "bf_pct": null,
+    "bmi_available": true,
+    "ree_available": true
+  }
+}
