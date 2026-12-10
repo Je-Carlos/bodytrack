@@ -2,15 +2,17 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, type Dashboard, type Estimate } from './api'
 import {
   Card,
+  CollectorDot,
   EmptyState,
   ErrorBox,
+  IconArrowRight,
   Loading,
   btnGhost,
   btnPrimary,
   classificationLabel,
+  collectorHint,
   collectorLabel,
   formatDateTimeTz,
-  formatDay,
   formatDelta,
   formatEstimateValue,
   formatKg,
@@ -24,21 +26,63 @@ function estimateByKey(estimates: Estimate[], key: string): Estimate | undefined
   return estimates.find((e) => e.metric_key === key)
 }
 
-function EstimateRow({ estimate }: { estimate?: Estimate }) {
+function formatWeightNumber(value: number): string {
+  return new Intl.NumberFormat('pt-BR', {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  }).format(value)
+}
+
+/** Dia local (YYYY-MM-DD) de `date` no fuso informado, via Intl. */
+function localDayInTz(date: Date, timeZone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date)
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? ''
+    return `${get('year')}-${get('month')}-${get('day')}`
+  } catch {
+    return localDayInTz(date, Intl.DateTimeFormat().resolvedOptions().timeZone)
+  }
+}
+
+function weekdayLabel(timeZone: string): string {
+  try {
+    const s = new Intl.DateTimeFormat('pt-BR', {
+      weekday: 'long',
+      day: '2-digit',
+      month: 'long',
+      timeZone,
+    }).format(new Date())
+    return s.charAt(0).toUpperCase() + s.slice(1)
+  } catch {
+    return weekdayLabel(Intl.DateTimeFormat().resolvedOptions().timeZone)
+  }
+}
+
+function EstimateRow({ estimate, experimental = false }: { estimate?: Estimate; experimental?: boolean }) {
   if (!estimate) return null
   return (
-    <div className="flex items-baseline justify-between gap-4 py-1">
-      <span className="text-sm text-neutral-500">{metricLabel(estimate.metric_key)}</span>
+    <div className="flex flex-col gap-0.5 border-b border-border py-2.5 last:border-b-0 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
+      <span className="min-w-0 text-[15px] text-muted">
+        {metricLabel(estimate.metric_key)}
+        {experimental && (
+          <span className="ml-2 inline-block rounded-md bg-warning/15 px-1.5 py-0.5 align-middle text-xs font-medium text-warning">
+            Experimental
+          </span>
+        )}
+      </span>
       {estimate.value !== null ? (
-        <span className="text-sm font-semibold">
+        <span className="shrink-0 text-[15px] font-semibold tabular-nums text-ink">
           {formatEstimateValue(estimate.value, estimate.unit)}
         </span>
       ) : (
-        <span className="text-right text-sm text-neutral-500">
+        <span className="text-sm text-muted sm:shrink-0 sm:text-right">
           Indisponível
-          <span className="block text-xs font-normal text-neutral-400">
-            {reasonLabel(estimate.reason)}
-          </span>
+          <span className="block text-[13px] font-normal">{reasonLabel(estimate.reason)}</span>
         </span>
       )}
     </div>
@@ -92,72 +136,101 @@ export default function Today({
   const missingHeight =
     estimateByKey(latest?.estimates ?? [], 'bmi')?.reason === 'missing_height'
 
+  const tz = latest?.timezone_at_capture ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+  const isToday = latest !== null && latest.local_day === localDayInTz(new Date(), tz)
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 sm:space-y-6">
+      <header>
+        <h1 className="text-[26px] font-semibold leading-tight tracking-tight text-ink sm:text-[32px]">
+          Visão geral
+        </h1>
+        <p className="mt-1 text-sm text-muted">{weekdayLabel(tz)}</p>
+      </header>
+
       {latest ? (
         <>
-          <Card>
-            <p className="text-sm text-neutral-500">
-              Peso oficial · {formatDay(latest.local_day)}
-            </p>
-            <p className="mt-1 text-4xl font-semibold tracking-tight">
-              {formatKg(latest.weight_kg)}
-            </p>
-            <div className="mt-2 flex flex-wrap gap-2 text-xs">
-              <span className="rounded-full bg-neutral-100 px-2.5 py-1 font-medium text-neutral-700">
-                {sourceLabel(latest.source)}
-              </span>
-              <span className="rounded-full bg-neutral-100 px-2.5 py-1 font-medium text-neutral-700">
-                {classificationLabel(latest.classification)}
-              </span>
-              <span className="rounded-full bg-neutral-100 px-2.5 py-1 font-medium text-neutral-700">
-                {latest.impedance_ohm !== null
-                  ? `Impedância ${latest.impedance_ohm} Ω`
-                  : 'Impedância não medida'}
-              </span>
-            </div>
-          </Card>
+          <div className="grid gap-4 sm:gap-6 lg:grid-cols-12">
+            <section
+              aria-label={isToday ? 'Peso oficial de hoje' : 'Última pesagem oficial'}
+              className="rounded-3xl bg-hero p-5 text-hero-ink sm:col-span-12 sm:p-7 lg:col-span-7"
+            >
+              <p className="text-sm font-medium text-hero-ink/80">
+                {isToday ? 'Peso oficial de hoje' : 'Última pesagem oficial'}
+              </p>
+              <p className="mt-2 font-semibold leading-none tracking-tight">
+                <span className="text-[44px] tabular-nums sm:text-6xl">
+                  {formatWeightNumber(latest.weight_kg)}
+                </span>{' '}
+                <span className="text-xl font-medium text-hero-ink/85 sm:text-2xl">kg</span>
+              </p>
+              <p className="mt-3 text-sm text-hero-ink/85">
+                {formatDateTimeTz(latest.measured_at, latest.timezone_at_capture)}
+              </p>
+              <div className="mt-4 flex flex-wrap gap-2 text-sm">
+                <span className="rounded-full border border-hero-ink/30 px-3 py-1 font-medium">
+                  {sourceLabel(latest.source)}
+                </span>
+                <span className="rounded-full border border-hero-ink/30 px-3 py-1 font-medium">
+                  {classificationLabel(latest.classification)}
+                </span>
+                <span className="rounded-full border border-hero-ink/30 px-3 py-1 font-medium">
+                  {latest.impedance_ohm !== null
+                    ? `Impedância ${latest.impedance_ohm} Ω`
+                    : 'Impedância não medida'}
+                </span>
+              </div>
+              <a
+                href="#evolucao"
+                className="mt-6 inline-flex min-h-11 items-center gap-2 rounded-[10px] bg-accent px-4 py-2 text-sm font-semibold text-hero transition-[filter] duration-150 hover:brightness-105 active:brightness-95"
+              >
+                Ver evolução
+                <IconArrowRight />
+              </a>
+            </section>
 
-          <div className="grid grid-cols-2 gap-4">
-            <Card title="Variação">
-              {data?.weight_change_kg !== null && data?.weight_change_kg !== undefined ? (
-                <>
-                  <p className="text-xl font-semibold">{formatDelta(data.weight_change_kg)}</p>
-                  <p className="mt-1 text-xs text-neutral-500">desde a oficial anterior</p>
-                </>
-              ) : (
-                <p className="text-sm text-neutral-500">Só há uma oficial por enquanto.</p>
-              )}
-            </Card>
-            <Card title="Média de 7 dias">
-              {data && data.trailing_7d_average_kg !== null ? (
-                <>
-                  <p className="text-xl font-semibold">
-                    {formatKg(data.trailing_7d_average_kg)}
+            <div className="grid grid-cols-2 gap-4 sm:col-span-12 sm:gap-6 lg:col-span-5 lg:grid-cols-1">
+              <Card title="Variação">
+                {data?.weight_change_kg !== null && data?.weight_change_kg !== undefined ? (
+                  <>
+                    <p className="text-xl font-semibold tabular-nums text-ink sm:text-2xl">
+                      {formatDelta(data.weight_change_kg)}
+                    </p>
+                    <p className="mt-1 text-[13px] leading-relaxed text-muted">
+                      desde a oficial anterior
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-sm leading-relaxed text-muted">
+                    Só há uma oficial por enquanto.
                   </p>
-                  <p className="mt-1 text-xs text-neutral-500">
-                    baseada em {data.trailing_7d_days}{' '}
-                    {data.trailing_7d_days === 1 ? 'dia' : 'dias'} com dados
-                  </p>
-                </>
-              ) : (
-                <p className="text-sm text-neutral-500">Sem dias suficientes.</p>
-              )}
-            </Card>
+                )}
+              </Card>
+              <Card title="Média de 7 dias">
+                {data && data.trailing_7d_average_kg !== null ? (
+                  <>
+                    <p className="text-xl font-semibold tabular-nums text-ink sm:text-2xl">
+                      {formatKg(data.trailing_7d_average_kg)}
+                    </p>
+                    <p className="mt-1 text-[13px] leading-relaxed text-muted">
+                      baseada em {data.trailing_7d_days}{' '}
+                      {data.trailing_7d_days === 1 ? 'dia' : 'dias'} com dados
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-sm leading-relaxed text-muted">Sem dias suficientes.</p>
+                )}
+              </Card>
+            </div>
           </div>
 
           <Card title="Estimativas desta pesagem">
             <EstimateRow estimate={estimateByKey(latest.estimates, 'bmi')} />
             <EstimateRow estimate={estimateByKey(latest.estimates, 'ree')} />
             {experimental.map((e) => (
-              <div key={e.metric_key}>
-                <EstimateRow estimate={e} />
-                <p className="text-right text-[11px] font-medium uppercase tracking-wide text-amber-700">
-                  Experimental
-                </p>
-              </div>
+              <EstimateRow key={e.metric_key} estimate={e} experimental />
             ))}
-            <p className="mt-3 text-xs leading-relaxed text-neutral-400">
+            <p className="mt-3 text-[13px] leading-relaxed text-muted">
               Estimativas calculadas no registro, a partir do perfil da época.
               Não são medições diretas.
             </p>
@@ -199,34 +272,30 @@ export default function Today({
 
       {collector && (
         <Card title="Estado do coletor">
-          <div className="flex items-center justify-between gap-4 text-sm">
-            <span className="text-neutral-500">Coletor</span>
-            <span className="flex items-center gap-2 font-medium">
-              <span
-                aria-hidden="true"
-                className={`inline-block h-2.5 w-2.5 rounded-full ${
-                  collector.state === 'scanning'
-                    ? 'bg-emerald-500'
-                    : collector.state === 'retrying'
-                      ? 'bg-amber-500'
-                      : 'bg-neutral-300'
-                }`}
-              />
+          <div className="flex items-center justify-between gap-4 text-[15px]">
+            <span className="text-muted">Coletor</span>
+            <span className="flex items-center gap-2 font-medium text-ink">
+              <CollectorDot state={collector.state} />
               {collectorLabel(collector.state)}
             </span>
           </div>
-          <div className="mt-2 flex items-center justify-between gap-4 text-sm">
-            <span className="text-neutral-500">Última captura</span>
-            <span className="font-medium">
+          <div className="mt-2 flex items-center justify-between gap-4 text-[15px]">
+            <span className="text-muted">Última captura</span>
+            <span className="font-medium tabular-nums text-ink">
               {collector.last_capture_at
                 ? formatDateTimeTz(collector.last_capture_at)
                 : '—'}
             </span>
           </div>
           {collector.error && (
-            <p className="mt-2 text-xs text-amber-700">{collector.error}</p>
+            <p className="mt-2 text-[13px] leading-relaxed text-warning">{collector.error}</p>
           )}
-          <p className="mt-3 text-xs text-neutral-400">
+          {collectorHint(collector.state) && (
+            <p className="mt-3 text-[13px] leading-relaxed text-muted">
+              {collectorHint(collector.state)}
+            </p>
+          )}
+          <p className="mt-1 text-[13px] leading-relaxed text-muted">
             A balança não fica conectada continuamente: o coletor captura apenas
             durante uma pesagem.
           </p>
