@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { api, type CollectorStatus } from './api'
 import {
   Card,
+  CollectorDot,
   ErrorBox,
   Field,
   Loading,
@@ -27,7 +28,10 @@ const TIMEZONES = [
 function SuccessMsg({ message }: { message: string | null }) {
   if (!message) return null
   return (
-    <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+    <p
+      role="status"
+      className="rounded-[10px] border border-primary/35 bg-primary/10 px-3 py-2 text-sm leading-relaxed text-ink"
+    >
       {message}
     </p>
   )
@@ -173,17 +177,29 @@ export default function Settings({
   if (loading) return <Loading label="Carregando os ajustes…" />
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 sm:space-y-6">
+      <header>
+        <h1 className="text-[26px] font-semibold leading-tight tracking-tight text-ink sm:text-[32px]">
+          Ajustes
+        </h1>
+        <p className="mt-1 text-sm text-muted">
+          Perfil, balança, segurança e seus dados — tudo fica neste dispositivo.
+        </p>
+      </header>
+
       {error && <ErrorBox message={error} onRetry={() => void load()} />}
 
+      <div className="grid items-start gap-4 sm:gap-6 lg:grid-cols-2">
       <Card title="Perfil">
         <form onSubmit={submitProfile} className="space-y-3">
           <Field label="Altura (cm)" htmlFor="profile-height">
             <input
               id="profile-height"
+              name="height_cm"
+              autoComplete="off"
               className={inputCls}
               inputMode="decimal"
-              placeholder="Ex.: 175"
+              placeholder="Ex.: 175…"
               value={height}
               onChange={(e) => setHeight(e.target.value)}
             />
@@ -191,6 +207,8 @@ export default function Settings({
           <Field label="Data de nascimento" htmlFor="profile-birth">
             <input
               id="profile-birth"
+              name="birth_date"
+              autoComplete="off"
               type="date"
               className={inputCls}
               value={birthDate}
@@ -200,6 +218,7 @@ export default function Settings({
           <Field label="Parâmetro de sexo das equações" htmlFor="profile-sex">
             <select
               id="profile-sex"
+              name="sex_parameter"
               className={inputCls}
               value={sex}
               onChange={(e) => setSex(e.target.value)}
@@ -216,6 +235,9 @@ export default function Settings({
           >
             <input
               id="profile-timezone"
+              name="timezone"
+              autoComplete="off"
+              spellCheck={false}
               className={inputCls}
               list="timezones"
               value={timezone}
@@ -243,8 +265,11 @@ export default function Settings({
           >
             <input
               id="device-address"
+              name="ble_address"
+              autoComplete="off"
+              spellCheck={false}
               className={`${inputCls} font-mono`}
-              placeholder="AA:BB:CC:DD:EE:FF"
+              placeholder="AA:BB:CC:DD:EE:FF…"
               value={address}
               onChange={(e) => setAddress(e.target.value)}
             />
@@ -252,8 +277,10 @@ export default function Settings({
           <Field label="Rótulo" htmlFor="device-label">
             <input
               id="device-label"
+              name="label"
+              autoComplete="off"
               className={inputCls}
-              placeholder="Ex.: Banheiro"
+              placeholder="Ex.: Banheiro…"
               value={label}
               onChange={(e) => setLabel(e.target.value)}
             />
@@ -261,15 +288,19 @@ export default function Settings({
           <Field label="UUID do serviço" htmlFor="device-uuid">
             <input
               id="device-uuid"
-              className={`${inputCls} font-mono text-xs`}
+              name="service_uuid"
+              autoComplete="off"
+              spellCheck={false}
+              className={`${inputCls} font-mono`}
               value={serviceUuid}
               onChange={(e) => setServiceUuid(e.target.value)}
             />
           </Field>
-          <label className="flex min-h-11 items-center gap-3 text-sm text-neutral-800">
+          <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-ink">
             <input
               type="checkbox"
-              className="h-5 w-5 accent-neutral-900"
+              name="enabled"
+              className="h-5 w-5 shrink-0 accent-primary"
               checked={enabled}
               onChange={(e) => setEnabled(e.target.checked)}
             />
@@ -281,8 +312,12 @@ export default function Settings({
           </button>
         </form>
         {collector && (
-          <p className="mt-3 text-xs text-neutral-500">
-            Coletor agora: <strong>{collectorLabel(collector.state)}</strong>
+          <p className="mt-3 flex flex-wrap items-center gap-2 text-[13px] leading-relaxed text-muted">
+            <CollectorDot state={collector.state} />
+            <span>
+              Coletor agora:{' '}
+              <strong className="text-ink">{collectorLabel(collector.state)}</strong>
+            </span>
             {collector.last_capture_at
               ? ` · última captura ${formatDateTimeTz(collector.last_capture_at)}`
               : ''}
@@ -295,6 +330,7 @@ export default function Settings({
           <Field label="Senha atual" htmlFor="pw-current">
             <input
               id="pw-current"
+              name="current-password"
               type="password"
               required
               autoComplete="current-password"
@@ -306,6 +342,7 @@ export default function Settings({
           <Field label="Nova senha (mínimo 8)" htmlFor="pw-new">
             <input
               id="pw-new"
+              name="new-password"
               type="password"
               required
               minLength={8}
@@ -318,6 +355,7 @@ export default function Settings({
           <Field label="Confirmar nova senha" htmlFor="pw-confirm">
             <input
               id="pw-confirm"
+              name="confirm-new-password"
               type="password"
               required
               minLength={8}
@@ -374,7 +412,7 @@ export default function Settings({
             {dataBusy === 'backup' ? 'Preparando…' : 'Baixar backup do banco'}
           </button>
           {dataError && <ErrorBox message={dataError} />}
-          <p className="text-xs leading-relaxed text-neutral-400">
+          <p className="text-[13px] leading-relaxed text-muted">
             O backup inclui hash da senha e segredo de sessão: guarde-o como um
             documento sensível. Para restaurar: pare o backend, substitua o
             arquivo do banco e suba de novo.
@@ -382,8 +420,8 @@ export default function Settings({
         </div>
       </Card>
 
-      <Card title="Métricas experimentais">
-        <p className="text-sm leading-relaxed text-neutral-600">
+      <Card title="Métricas experimentais" className="lg:col-span-2">
+        <p className="text-sm leading-relaxed text-muted">
           A equação de Wu (gordura/massa livre de gordura) está desligada por
           padrão por não ter validação nesta balança. Ela só é calculada em
           registros novos quando o servidor é iniciado com{' '}
@@ -391,6 +429,7 @@ export default function Settings({
           mesmo assim, aparece marcada como experimental.
         </p>
       </Card>
+      </div>
     </div>
   )
 }

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="BodyTrack">
+  <rect width="512" height="512" fill="#173D30"/>
+  <rect x="144" y="232" width="56" height="120" rx="28" fill="#C6EFA3"/>
+  <rect x="228" y="167" width="56" height="185" rx="28" fill="#C6EFA3"/>
+  <rect x="312" y="92" width="56" height="260" rx="28" fill="#C6EFA3"/>
+  <rect x="108" y="364" width="296" height="30" rx="15" fill="#F2F8EE"/>
+</svg>

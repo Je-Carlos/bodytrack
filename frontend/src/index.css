@@ -1,1 +1,114 @@
 @import "tailwindcss";
+
+/*
+ * BodyTrack — tokens "Vital Precision" (docs/DESIGN.md §2).
+ * Claro por padrão; escuro automático via prefers-color-scheme (sem toggle,
+ * sem storage). --on-danger é par de contraste derivado do token danger:
+ * texto sobre fundo danger nos dois temas.
+ */
+:root {
+  color-scheme: light;
+  --canvas: #f3f5f0;
+  --surface: #ffffff;
+  --surface-muted: #e8ede6;
+  --ink: #172b24;
+  --muted: #53665c;
+  --border: #d9e2da;
+  --primary: #17644d;
+  --on-primary: #ffffff;
+  --hero: #173d30;
+  --hero-ink: #f2f8ee;
+  --accent: #c6efa3;
+  --warning: #86540c;
+  --danger: #a42d39;
+  --on-danger: #ffffff;
+  --chart-weight: #17644d;
+  --chart-average: #78604c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --canvas: #101713;
+    --surface: #19231e;
+    --surface-muted: #223029;
+    --ink: #f0f5ed;
+    --muted: #a9b9ae;
+    --border: #34443a;
+    --primary: #a9e5c0;
+    --on-primary: #102a1c;
+    --hero: #173d30;
+    --hero-ink: #f2f8ee;
+    --accent: #c6efa3;
+    --warning: #f2c778;
+    --danger: #ffadb4;
+    --on-danger: #2a0e13;
+    --chart-weight: #a9e5c0;
+    --chart-average: #e6c3a2;
+  }
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface-muted: var(--surface-muted);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
+  --color-hero: var(--hero);
+  --color-hero-ink: var(--hero-ink);
+  --color-accent: var(--accent);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-on-danger: var(--on-danger);
+  --color-chart-weight: var(--chart-weight);
+  --color-chart-average: var(--chart-average);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    background-color: var(--canvas);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  label,
+  summary {
+    touch-action: manipulation;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background-color: var(--accent);
+    color: var(--hero);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}

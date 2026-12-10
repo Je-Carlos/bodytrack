@@ -5,6 +5,7 @@ import {
   EmptyState,
   ErrorBox,
   Field,
+  IconChevron,
   Loading,
   btnDangerSmall,
   btnGhost,
@@ -41,8 +42,10 @@ function nowLocalInput(): string {
 function Badge({ children, dark = false }: { children: ReactNode; dark?: boolean }) {
   return (
     <span
-      className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${
-        dark ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-700'
+      className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${
+        dark
+          ? 'bg-primary text-on-primary'
+          : 'border border-border bg-surface-muted text-ink'
       }`}
     >
       {children}
@@ -52,37 +55,37 @@ function Badge({ children, dark = false }: { children: ReactNode; dark?: boolean
 
 function EstimateDetail({ estimate }: { estimate: Estimate }) {
   return (
-    <div className="border-t border-neutral-100 py-2 first:border-t-0">
-      <div className="flex items-baseline justify-between gap-3">
-        <span className="text-sm text-neutral-700">
+    <div className="border-t border-border py-2.5 first:border-t-0">
+      <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3">
+        <span className="min-w-0 text-sm text-ink">
           {metricLabel(estimate.metric_key)}{' '}
-          <span className="text-xs text-neutral-400">
+          <span className="text-[13px] text-muted">
             {estimate.model_id} {estimate.model_version}
           </span>
           {estimate.status === 'experimental' && (
-            <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800">
+            <span className="ml-1.5 inline-block rounded-md bg-warning/15 px-1.5 py-0.5 align-middle text-xs font-medium text-warning">
               Experimental
             </span>
           )}
         </span>
         {estimate.value !== null ? (
-          <span className="text-sm font-semibold">
+          <span className="shrink-0 text-sm font-semibold tabular-nums text-ink">
             {formatEstimateValue(estimate.value, estimate.unit)}
           </span>
         ) : (
-          <span className="text-right text-sm text-neutral-500">
+          <span className="text-sm text-muted sm:shrink-0 sm:text-right">
             Indisponível
-            <span className="block text-xs font-normal text-neutral-400">
+            <span className="block text-[13px] font-normal">
               {reasonLabel(estimate.reason)}
             </span>
           </span>
         )}
       </div>
       <details className="mt-1">
-        <summary className="cursor-pointer text-xs text-neutral-400">
+        <summary className="flex min-h-9 cursor-pointer items-center text-[13px] text-muted">
           Entradas usadas no cálculo
         </summary>
-        <pre className="mt-1 overflow-x-auto rounded-lg bg-neutral-50 p-2 text-[11px] text-neutral-600">
+        <pre className="mt-1 overflow-x-auto rounded-[10px] border border-border bg-surface p-2.5 text-[11px] leading-relaxed text-muted">
           {JSON.stringify(estimate.inputs, null, 2)}
         </pre>
       </details>
@@ -132,10 +135,15 @@ function ManualEditForm({
   }
 
   return (
-    <form onSubmit={submit} className="mt-3 space-y-3 rounded-xl bg-neutral-50 p-3">
+    <form
+      onSubmit={submit}
+      className="mt-3 space-y-3 rounded-[10px] border border-border bg-canvas p-3 sm:p-4"
+    >
       <Field label="Peso (kg)" htmlFor={`edit-weight-${measurement.id}`}>
         <input
           id={`edit-weight-${measurement.id}`}
+          name="weight_kg"
+          autoComplete="off"
           className={inputCls}
           inputMode="decimal"
           required
@@ -146,6 +154,8 @@ function ManualEditForm({
       <Field label="Impedância (Ω, opcional)" htmlFor={`edit-imp-${measurement.id}`}>
         <input
           id={`edit-imp-${measurement.id}`}
+          name="impedance_ohm"
+          autoComplete="off"
           className={inputCls}
           inputMode="numeric"
           value={impedance}
@@ -155,6 +165,8 @@ function ManualEditForm({
       <Field label="Data e hora" htmlFor={`edit-when-${measurement.id}`}>
         <input
           id={`edit-when-${measurement.id}`}
+          name="measured_at"
+          autoComplete="off"
           type="datetime-local"
           className={inputCls}
           value={when}
@@ -162,7 +174,7 @@ function ManualEditForm({
         />
       </Field>
       {error && <ErrorBox message={error} />}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <button type="submit" className={btnPrimary}>
           Salvar edição
         </button>
@@ -275,9 +287,11 @@ export default function History() {
   ]
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">Histórico</h2>
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-[26px] font-semibold leading-tight tracking-tight text-ink sm:text-[32px]">
+          Histórico
+        </h1>
         <button
           type="button"
           className={btnPrimary}
@@ -296,10 +310,12 @@ export default function History() {
             <Field label="Peso (kg)" htmlFor="new-weight">
               <input
                 id="new-weight"
+                name="weight_kg"
+                autoComplete="off"
                 className={inputCls}
                 inputMode="decimal"
                 required
-                placeholder="Ex.: 80,5"
+                placeholder="Ex.: 80,5…"
                 value={newWeight}
                 onChange={(e) => setNewWeight(e.target.value)}
               />
@@ -307,9 +323,11 @@ export default function History() {
             <Field label="Impedância (Ω, opcional)" htmlFor="new-impedance">
               <input
                 id="new-impedance"
+                name="impedance_ohm"
+                autoComplete="off"
                 className={inputCls}
                 inputMode="numeric"
-                placeholder="Ex.: 410"
+                placeholder="Ex.: 410…"
                 value={newImpedance}
                 onChange={(e) => setNewImpedance(e.target.value)}
               />
@@ -317,6 +335,8 @@ export default function History() {
             <Field label="Data e hora" htmlFor="new-when">
               <input
                 id="new-when"
+                name="measured_at"
+                autoComplete="off"
                 type="datetime-local"
                 className={inputCls}
                 value={newWhen}
@@ -326,6 +346,7 @@ export default function History() {
             <Field label="Classificação" htmlFor="new-classification">
               <select
                 id="new-classification"
+                name="classification"
                 className={inputCls}
                 value={newClassification}
                 onChange={(e) => setNewClassification(e.target.value)}
@@ -344,17 +365,17 @@ export default function History() {
       )}
 
       <div className="flex flex-wrap items-end gap-3">
-        <div role="group" aria-label="Classificação" className="flex gap-2">
+        <div role="group" aria-label="Classificação" className="flex flex-wrap gap-2">
           {classOptions.map((o) => (
             <button
               key={o.label}
               type="button"
               aria-pressed={classFilter === o.id}
               onClick={() => setClassFilter(o.id)}
-              className={`min-h-11 rounded-full px-4 text-sm font-medium transition active:scale-[0.98] ${
+              className={`min-h-11 rounded-full px-4 text-sm font-medium transition-[background-color,color,border-color,filter] duration-150 ${
                 classFilter === o.id
-                  ? 'bg-neutral-900 text-white'
-                  : 'border border-neutral-300 bg-white text-neutral-700 hover:bg-neutral-100'
+                  ? 'bg-primary text-on-primary hover:brightness-110'
+                  : 'border border-border bg-surface text-ink hover:bg-surface-muted'
               }`}
             >
               {o.label}
@@ -362,11 +383,12 @@ export default function History() {
           ))}
         </div>
         <div className="min-w-40 flex-1 sm:flex-none">
-          <label htmlFor="source-filter" className="mb-1 block text-xs font-medium text-neutral-500">
+          <label htmlFor="source-filter" className="mb-1 block text-[13px] font-medium text-muted">
             Origem
           </label>
           <select
             id="source-filter"
+            name="source"
             className={inputCls}
             value={sourceFilter}
             onChange={(e) => setSourceFilter(e.target.value as SourceFilter)}
@@ -405,32 +427,39 @@ export default function History() {
                 type="button"
                 aria-expanded={expanded}
                 onClick={() => setExpandedId(expanded ? null : m.id)}
-                className="w-full text-left"
+                className="w-full rounded-[10px] text-left"
               >
-                <span className="flex items-baseline justify-between gap-3">
-                  <span className="text-xl font-semibold">{formatKg(m.weight_kg)}</span>
-                  <span className="text-sm text-neutral-500">
+                <span className="grid items-center gap-x-4 gap-y-1.5 lg:grid-cols-[170px_230px_minmax(0,1fr)_28px]">
+                  <span className="text-xl font-semibold tabular-nums text-ink">
+                    {formatKg(m.weight_kg)}
+                  </span>
+                  <span className="text-sm tabular-nums text-muted lg:text-[15px]">
                     {formatDateTimeTz(m.measured_at, m.timezone_at_capture)}
                   </span>
-                </span>
-                <span className="mt-2 flex flex-wrap gap-1.5">
-                  <Badge dark={m.classification === 'official'}>
-                    {classificationLabel(m.classification)}
-                  </Badge>
-                  <Badge>{sourceLabel(m.source)}</Badge>
-                  {m.impedance_ohm !== null && <Badge>{m.impedance_ohm} Ω</Badge>}
-                  {bmi && bmi.value !== null && (
-                    <Badge>IMC {formatEstimateValue(bmi.value, bmi.unit)}</Badge>
-                  )}
+                  <span className="flex flex-wrap gap-1.5 lg:justify-self-end">
+                    <Badge dark={m.classification === 'official'}>
+                      {classificationLabel(m.classification)}
+                    </Badge>
+                    <Badge>{sourceLabel(m.source)}</Badge>
+                    {m.impedance_ohm !== null && <Badge>{m.impedance_ohm} Ω</Badge>}
+                    {bmi && bmi.value !== null && (
+                      <Badge>IMC {formatEstimateValue(bmi.value, bmi.unit)}</Badge>
+                    )}
+                  </span>
+                  <IconChevron
+                    className={`hidden justify-self-end text-muted transition-transform duration-150 lg:block ${
+                      expanded ? 'rotate-180' : ''
+                    }`}
+                  />
                 </span>
               </button>
 
               {expanded && (
                 <div className="mt-4">
-                  <div className="rounded-xl bg-neutral-50 p-3">
-                    <h3 className="mb-1 text-sm font-semibold">Estimativas</h3>
+                  <div className="rounded-[10px] border border-border bg-canvas p-3 sm:p-4">
+                    <h3 className="mb-1 text-[15px] font-semibold text-ink">Estimativas</h3>
                     {m.estimates.length === 0 ? (
-                      <p className="text-sm text-neutral-500">
+                      <p className="text-sm leading-relaxed text-muted">
                         Nenhuma estimativa gravada (medição anterior aos cálculos).
                       </p>
                     ) : (
@@ -438,12 +467,12 @@ export default function History() {
                         <EstimateDetail key={e.metric_key} estimate={e} />
                       ))
                     )}
-                    <p className="mt-2 text-xs text-neutral-400">
+                    <p className="mt-2 text-[13px] leading-relaxed text-muted">
                       Dia local {m.local_day} · fuso {m.timezone_at_capture}
                       {m.rssi_dbm != null ? ` · RSSI ${m.rssi_dbm} dBm` : ''}
                     </p>
                     {m.raw_payload_hex && (
-                      <p className="mt-1 break-all font-mono text-[11px] text-neutral-400">
+                      <p className="mt-1 break-all font-mono text-[11px] leading-relaxed text-muted">
                         BLE {m.raw_payload_hex}
                       </p>
                     )}
@@ -507,7 +536,7 @@ export default function History() {
                           <button
                             type="button"
                             disabled={busyAction}
-                            className="inline-flex min-h-11 items-center justify-center rounded-lg bg-red-700 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-red-800 active:scale-[0.98] disabled:opacity-50"
+                            className={`inline-flex min-h-11 items-center justify-center rounded-[10px] bg-danger px-3 py-1.5 text-sm font-medium text-on-danger transition-[filter,opacity] duration-150 hover:brightness-110 active:brightness-95 disabled:pointer-events-none disabled:opacity-50`}
                             onClick={() =>
                               void runAction(async () => {
                                 await api.deleteMeasurement(m.id)
@@ -540,7 +569,7 @@ export default function History() {
                   )}
 
                   {m.source === 'ble' && (
-                    <p className="mt-2 text-xs text-neutral-400">
+                    <p className="mt-2 text-[13px] leading-relaxed text-muted">
                       Peso de medição automática é imutável; para corrigir, exclua e
                       registre manualmente.
                     </p>
