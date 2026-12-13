@@ -52,6 +52,7 @@ class Store:
         self.db_path = db_path
         self.default_timezone = default_timezone
         self.enable_wu_experimental = enable_wu_experimental
+        self._wu_saved_cache: bool | None = None
 
     def migrate(self) -> None:
         migrate(self.db_path)
@@ -161,6 +162,34 @@ class Store:
             )
         return self.get_device()
 
+    # -- configurações (ex.: Wu experimental) ---------------------------------
+    def wu_experimental_enabled(self) -> tuple[bool, str]:
+        """(habilitado, fonte): banco salvo tem prioridade sobre o env inicial."""
+        if self._wu_saved_cache is not None:
+            return self._wu_saved_cache, "saved"
+        try:
+            with self._read() as conn:
+                row = conn.execute(
+                    "SELECT value FROM app_setting WHERE key = 'wu_experimental'"
+                ).fetchone()
+        except sqlite3.Error:
+            return self.enable_wu_experimental, "environment"
+        if row is None:
+            return self.enable_wu_experimental, "environment"
+        enabled = row["value"] == "1"
+        self._wu_saved_cache = enabled
+        return enabled, "saved"
+
+    def set_wu_experimental(self, enabled: bool) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "INSERT INTO app_setting (key, value, updated_at) VALUES "
+                "('wu_experimental', ?, ?) ON CONFLICT(key) DO UPDATE SET "
+                "value = excluded.value, updated_at = excluded.updated_at",
+                ("1" if enabled else "0", _now_iso()),
+            )
+        self._wu_saved_cache = bool(enabled)
+
     # -- autenticação singleton ----------------------------------------------
     def get_auth(self) -> dict | None:
         with self._read() as conn:
@@ -250,7 +279,7 @@ class Store:
             age_years=age_years,
             sex_parameter=profile_row["sex_parameter"],
             impedance_ohm=impedance_ohm,
-            enable_wu=self.enable_wu_experimental,
+            enable_wu=self.wu_experimental_enabled()[0],
         )
         now = _now_iso()
         for r in results:

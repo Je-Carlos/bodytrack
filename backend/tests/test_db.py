@@ -21,7 +21,7 @@ def test_migrate_creates_tables(tmp_path):
         versions = [
             r[0] for r in conn.execute("SELECT version FROM schema_version ORDER BY version")
         ]
-        assert versions == [1, 2]
+        assert versions == [1, 2, 3]
     finally:
         conn.close()
 

@@ -161,6 +161,16 @@ class DeviceOut(BaseModel):
     updated_at: str | None
 
 
+class WuSettingOut(BaseModel):
+    enabled: bool
+    source: Literal["saved", "environment"]
+    model: str = "WU_FOOT_TO_FOOT_2015"
+
+
+class WuSettingIn(BaseModel):
+    enabled: bool
+
+
 class ManualIn(BaseModel):
     weight_kg: float = Field(gt=0, le=1000)
     impedance_ohm: int | None = Field(default=None, gt=0, lt=3000)
@@ -339,6 +349,22 @@ def put_device(
     payload: DeviceIn, request: Request, _auth: None = Depends(require_auth)
 ) -> dict:
     return _run(lambda: _store(request).upsert_device(payload.model_dump()))
+
+
+@router.get("/settings/wu", response_model=WuSettingOut)
+def get_wu_setting(
+    request: Request, _auth: None = Depends(require_auth)
+) -> WuSettingOut:
+    enabled, source = _store(request).wu_experimental_enabled()
+    return WuSettingOut(enabled=enabled, source=source)  # type: ignore[arg-type]
+
+
+@router.put("/settings/wu", response_model=WuSettingOut)
+def put_wu_setting(
+    payload: WuSettingIn, request: Request, _auth: None = Depends(require_auth)
+) -> WuSettingOut:
+    _store(request).set_wu_experimental(payload.enabled)
+    return WuSettingOut(enabled=payload.enabled, source="saved")
 
 
 # -- medições ------------------------------------------------------------------
