@@ -1,11 +1,16 @@
 import asyncio
 
 from app.ble import SCALE_SERVICE_UUID
-from app.collector import Collector
+from app.collector import Collector, DeviceRoute
 from app.store import Store
 
 ADDR = "02:00:00:00:00:01"
+ADDR2 = "02:00:00:00:00:02"
 OTHER_ADDR = "02:00:00:00:00:99"
+
+
+def route(address, profile_id=1, device_id=7):
+    return DeviceRoute(address=address, profile_id=profile_id, device_id=device_id)
 
 
 def packet(flags, weight=16000, impedance=0, unit=2):
@@ -78,7 +83,7 @@ def test_collector_completes_session_and_filters():
 
     async def scenario():
         collector = Collector(
-            address=ADDR,
+            routes=[route(ADDR)],
             scanner_factory=lambda cb: FakeScanner(cb, events),
         )
         await collector.start()
@@ -97,7 +102,7 @@ def test_collector_completes_session_and_filters():
 
 def test_collector_not_configured_without_address():
     async def scenario():
-        collector = Collector(address=None)
+        collector = Collector(routes=())
         await collector.start()
         state = collector.snapshot().state
         await collector.stop()
@@ -114,7 +119,7 @@ def test_collector_disabled_never_scans():
         return FakeScanner(cb, [])
 
     async def scenario():
-        collector = Collector(address=ADDR, enabled=False, scanner_factory=factory)
+        collector = Collector(routes=[route(ADDR)], enabled=False, scanner_factory=factory)
         await collector.start()
         state = collector.snapshot().state
         await collector.stop()
@@ -127,7 +132,7 @@ def test_collector_disabled_never_scans():
 def test_scanner_failure_retries_without_raising():
     async def scenario():
         collector = Collector(
-            address=ADDR,
+            routes=[route(ADDR)],
             scanner_factory=lambda cb: FailingScanner(cb),
             retry_base_s=0.01,
         )
@@ -155,13 +160,24 @@ def test_collector_persists_sessions_via_sink_and_survives_restart(tmp_path):
     db_path = str(tmp_path / "app.db")
     store = Store(db_path)
     store.migrate()
+    user = store.create_user(
+        username="jean",
+        display_name="Jean",
+        password_hash="x",
+        session_secret="y",
+        role="admin",
+    )
+    profile_id = store.profile_id_for_user(user["id"])
+    device = store.create_device(profile_id, ble_address=ADDR)
 
-    def sink(s):
-        store.insert_session(s, timezone_name="UTC", device_address=ADDR)
+    def sink(s, rt):
+        store.insert_session(
+            s, profile_id=rt.profile_id, device_id=rt.device_id, timezone_name="UTC"
+        )
 
     async def scenario():
         collector = Collector(
-            address=ADDR,
+            routes=[route(ADDR, profile_id, device["id"])],
             scanner_factory=lambda cb: FakeScanner(cb, _session_events()),
             on_session=sink,
         )
@@ -184,12 +200,12 @@ def test_collector_persists_sessions_via_sink_and_survives_restart(tmp_path):
 
 
 def test_sink_failure_does_not_kill_collector():
-    def bad_sink(s):
+    def bad_sink(s, rt):
         raise RuntimeError("disk full")
 
     async def scenario():
         collector = Collector(
-            address=ADDR,
+            routes=[route(ADDR)],
             scanner_factory=lambda cb: FakeScanner(cb, _session_events()),
             on_session=bad_sink,
         )
@@ -204,3 +220,82 @@ def test_sink_failure_does_not_kill_collector():
     assert count == 1  # sessão segue em memória
     assert snap.state == "scanning"
     assert "persistência" in (snap.error or "")
+
+
+def test_two_scales_route_to_different_owners():
+    events = [
+        adv(ADDR, 0x04, weight=13000),
+        adv(ADDR2, 0x04, weight=11000),
+        adv(ADDR, 0x24),
+        adv(ADDR2, 0x24, weight=11000),
+        adv(ADDR, 0x26, impedance=410),
+        adv(ADDR2, 0x26, weight=11000, impedance=500),
+        adv(ADDR2, 0xA4, weight=0, unit=6),  # fecha B primeiro (55 kg)
+        adv(ADDR, 0xA4, weight=0, unit=6),   # fecha A (80 kg)
+    ]
+    received = []
+
+    async def scenario():
+        collector = Collector(
+            routes=[route(ADDR, 1, 7), route(ADDR2, 2, 8)],
+            scanner_factory=lambda cb: FakeScanner(cb, events),
+            on_session=lambda s, rt: received.append((s, rt)),
+        )
+        await collector.start()
+        await asyncio.sleep(0.3)
+        await collector.stop()
+        return collector
+
+    collector = asyncio.run(scenario())
+    assert [(s.weight_kg, rt.profile_id) for s, rt in received] == [(55.0, 2), (80.0, 1)]
+    assert len(collector.completed_sessions) == 2
+
+
+def test_discovery_collects_unknown_scale_candidates():
+    new_addr = "02:00:00:00:00:77"
+    events = [
+        adv(new_addr, 0x24),          # candidato desconhecido, peso estável
+        adv(ADDR, 0x24),              # registrada: não vira candidata
+    ]
+
+    async def scenario():
+        collector = Collector(
+            routes=[route(ADDR)],
+            scanner_factory=lambda cb: FakeScanner(cb, events),
+        )
+        await collector.start()
+        await collector.start_discovery(30.0)
+        await asyncio.sleep(0.3)
+        snap = collector.discovery_snapshot()
+        await collector.stop()
+        return snap
+
+    snap = asyncio.run(scenario())
+    assert snap["active"] is True
+    assert [c["address"] for c in snap["candidates"]] == [new_addr]
+    assert snap["candidates"][0]["stable_seen"] is True
+
+
+def test_set_devices_applies_at_runtime():
+    received = []
+
+    async def scenario():
+        collector = Collector(
+            routes=(),
+            scanner_factory=lambda cb: FakeScanner(cb, []),
+            on_session=lambda s, rt: received.append((s, rt)),
+        )
+        await collector.start()
+        collector.set_devices([route(ADDR2, 2, 8)])
+        dev, adv_stable = adv(ADDR2, 0x24, weight=11000)
+        _, adv_removed = adv(ADDR2, 0xA4, weight=0, unit=6)
+        collector._on_detection(dev, adv_stable)
+        collector._on_detection(dev, adv_removed)
+        await asyncio.sleep(0.3)
+        await collector.stop()
+        return collector
+
+    collector = asyncio.run(scenario())
+    assert len(collector.completed_sessions) == 1
+    assert received[0][1].profile_id == 2
+    assert received[0][0].weight_kg == 55.0

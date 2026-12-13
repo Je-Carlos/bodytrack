@@ -18,7 +18,7 @@ def api(tmp_path):
     app = create_app(s)
     with TestClient(app) as c:
         assert (
-            c.post("/api/v1/auth/setup", json={"password": "senha-de-teste-123"}).status_code
+            c.post("/api/v1/auth/setup", json={"username": "jean", "display_name": "Jean", "password": "senha-de-teste-123"}).status_code
             == 201
         )
         yield c, app
@@ -73,21 +73,25 @@ def test_profile_get_put_and_validation(api):
     assert client.put("/api/v1/profile", json={"height_cm": -1}).status_code == 422
 
 
-def test_device_get_put(api):
+def test_devices_list_create(api):
     client, _ = api
-    r = client.get("/api/v1/device")
+    r = client.get("/api/v1/devices")
     assert r.status_code == 200
-    assert r.json()["ble_address"] is None
-    assert r.json()["enabled"] is True
+    assert r.json() == []
 
-    r = client.put(
-        "/api/v1/device",
+    r = client.post(
+        "/api/v1/devices",
         json={"ble_address": "02:00:00:00:00:01", "label": "Banheiro", "enabled": True},
     )
-    assert r.status_code == 200
-    assert r.json()["ble_address"] == "02:00:00:00:00:01"
+    assert r.status_code == 201
+    body = r.json()
+    assert body["ble_address"] == "02:00:00:00:00:01"
+    assert body["protocol"] == "xiaomi_mibfs_v1"
 
-    assert client.put("/api/v1/device", json={"ble_address": "xyz"}).status_code == 422
+    listing = client.get("/api/v1/devices").json()
+    assert [d["id"] for d in listing] == [body["id"]]
+
+    assert client.post("/api/v1/devices", json={"ble_address": "xyz"}).status_code == 422
 
 
 def test_patch_reclassify_swap_and_delete(api):
@@ -200,7 +204,7 @@ def test_wu_enabled_via_settings(tmp_path):
     with TestClient(create_app(s)) as client:
         assert (
             client.post(
-                "/api/v1/auth/setup", json={"password": "senha-de-teste-123"}
+                "/api/v1/auth/setup", json={"username": "jean", "display_name": "Jean", "password": "senha-de-teste-123"}
             ).status_code
             == 201
         )

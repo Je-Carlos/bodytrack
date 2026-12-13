@@ -10,6 +10,13 @@ from app.store import ConflictError, NotFoundError, Store
 def store(tmp_path):
     s = Store(str(tmp_path / "app.db"))
     s.migrate()
+    s.create_user(
+        username="jean",
+        display_name="Jean",
+        password_hash="x",
+        session_secret="y",
+        role="admin",
+    )
     return s
 
 
@@ -147,10 +154,12 @@ def test_list_order_and_filters(store):
 
 
 def test_session_links_device(store):
+    profile_id = store.profile_id_for_user(1)
+    device = store.create_device(profile_id, ble_address="02:00:00:00:00:01")
     m = store.insert_session(
         session("s1", at("2026-01-01T12:00:00")),
         timezone_name="UTC",
-        device_address="02:00:00:00:00:01",
+        device_id=device["id"],
     )
-    assert m["device_id"] is not None
-    assert store.get_device()["ble_address"] == "02:00:00:00:00:01"
+    assert m["device_id"] == device["id"]
+    assert store.list_devices(profile_id)[0]["ble_address"] == "02:00:00:00:00:01"

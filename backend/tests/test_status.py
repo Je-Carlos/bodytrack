@@ -70,7 +70,7 @@ def test_lifespan_test_mode_does_not_scan(tmp_path):
     )
     app = create_app(s)
     with TestClient(app):
-        assert app.state.collector.snapshot().state == "stopped"
+        assert app.state.collector.snapshot().state == "not_configured"
 
 
 def test_lifespan_without_address_is_not_configured(tmp_path):

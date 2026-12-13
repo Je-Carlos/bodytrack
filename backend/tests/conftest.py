@@ -19,7 +19,7 @@ def settings(tmp_path):
 def client(settings):
     with TestClient(create_app(settings)) as c:
         assert (
-            c.post("/api/v1/auth/setup", json={"password": "senha-de-teste-123"}).status_code
+            c.post("/api/v1/auth/setup", json={"username": "jean", "display_name": "Jean", "password": "senha-de-teste-123"}).status_code
             == 201
         )
         yield c

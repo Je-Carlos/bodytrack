@@ -1,7 +1,8 @@
 """Senha (PBKDF2) e token de sessão (HMAC) só com a stdlib.
 
-O segredo de sessão fica persistido na tabela `auth` e é rotacionado na
-troca de senha, o que invalida todas as sessões anteriores de uma vez.
+O segredo de sessão é por usuário (tabela `app_user`) e é rotacionado na
+troca de senha, o que invalida todas as sessões anteriores daquele usuário.
+O token carrega o `uid` do usuário.
 """
 
 import base64
@@ -44,8 +45,8 @@ def new_secret() -> str:
     return secrets.token_urlsafe(32)
 
 
-def make_token(secret: str) -> str:
-    payload = {"exp": int(time.time()) + _COOKIE_MAX_AGE}
+def make_token(secret: str, user_id: int) -> str:
+    payload = {"uid": user_id, "exp": int(time.time()) + _COOKIE_MAX_AGE}
     payload_b64 = (
         base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode())
         .decode()
@@ -57,24 +58,40 @@ def make_token(secret: str) -> str:
     return f"{payload_b64}.{signature}"
 
 
-def verify_token(secret: str, token: str | None) -> bool:
+def peek_user_id(token: str | None) -> int | None:
+    """Lê o uid do payload SEM verificar a assinatura (só para localizar a chave)."""
     if not token:
-        return False
+        return None
+    try:
+        payload_b64 = token.rsplit(".", 1)[0]
+        padded = payload_b64 + "=" * (-len(payload_b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded))
+        return int(payload["uid"])
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def verify_token(secret: str, token: str | None) -> int | None:
+    """Retorna o uid do token válido ou None."""
+    if not token:
+        return None
     try:
         payload_b64, signature = token.rsplit(".", 1)
     except ValueError:
-        return False
+        return None
     expected = hmac.new(
         secret.encode(), payload_b64.encode(), hashlib.sha256
     ).hexdigest()
     if not hmac.compare_digest(expected, signature):
-        return False
+        return None
     try:
         padded = payload_b64 + "=" * (-len(payload_b64) % 4)
         payload = json.loads(base64.urlsafe_b64decode(padded))
-        return int(payload["exp"]) > int(time.time())
+        if int(payload["exp"]) <= int(time.time()):
+            return None
+        return int(payload["uid"])
     except (ValueError, KeyError, TypeError):
-        return False
+        return None
 
 
 SESSION_MAX_AGE = _COOKIE_MAX_AGE

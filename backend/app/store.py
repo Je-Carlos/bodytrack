@@ -1,8 +1,8 @@
-"""Repositório SQLite: perfil singleton, dispositivo singleton e medições.
+"""Repositório SQLite: usuários, perfis, dispositivos e medições.
 
 Conexão curta por operação e transações `BEGIN IMMEDIATE` nas escritas que
-decidem a classificação oficial/extra — seguro para o uso single-user com
-o threadpool do FastAPI e o consumidor serial do coletor.
+decidem a classificação oficial/extra. Leituras/escritas de medições e do
+perfil são sempre escopadas pelo usuário (isolamento entre contas).
 """
 
 from contextlib import contextmanager
@@ -52,7 +52,7 @@ class Store:
         self.db_path = db_path
         self.default_timezone = default_timezone
         self.enable_wu_experimental = enable_wu_experimental
-        self._wu_saved_cache: bool | None = None
+        self._wu_saved_cache: dict[int, bool] = {}
 
     def migrate(self) -> None:
         migrate(self.db_path)
@@ -81,23 +81,175 @@ class Store:
         finally:
             conn.close()
 
-    # -- perfil singleton -------------------------------------------------
-    def _ensure_profile(self, conn: sqlite3.Connection) -> int:
-        row = conn.execute("SELECT id FROM profile WHERE id = 1").fetchone()
-        if row is None:
-            now = _now_iso()
-            conn.execute(
-                "INSERT INTO profile (id, timezone, created_at, updated_at) VALUES (1, ?, ?, ?)",
-                (self.default_timezone, now, now),
-            )
-        return 1
+    # -- usuários e seus perfis ----------------------------------------------
+    @staticmethod
+    def _serialize_user(row: sqlite3.Row) -> dict:
+        return {
+            "id": row["id"],
+            "username": row["username"],
+            "display_name": row["display_name"],
+            "role": row["role"],
+            "enabled": bool(row["enabled"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
 
-    def get_profile(self) -> dict:
+    def _ensure_profile(self, conn: sqlite3.Connection, user_id: int) -> int:
+        row = conn.execute(
+            "SELECT id FROM profile WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        if row is not None:
+            return row["id"]
+        now = _now_iso()
+        cursor = conn.execute(
+            "INSERT INTO profile (user_id, timezone, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            (user_id, self.default_timezone, now, now),
+        )
+        return int(cursor.lastrowid)
+
+    def ensure_profile(self, user_id: int) -> int:
+        with self._tx() as conn:
+            return self._ensure_profile(conn, user_id)
+
+    def profile_id_for_user(self, user_id: int, *, create: bool = False) -> int | None:
+        if create:
+            return self.ensure_profile(user_id)
         with self._read() as conn:
-            row = conn.execute("SELECT * FROM profile WHERE id = 1").fetchone()
+            row = conn.execute(
+                "SELECT id FROM profile WHERE user_id = ?", (user_id,)
+            ).fetchone()
+        return int(row["id"]) if row is not None else None
+
+    def create_user(
+        self,
+        *,
+        username: str,
+        display_name: str | None,
+        password_hash: str,
+        session_secret: str,
+        role: str = "user",
+    ) -> dict:
+        now = _now_iso()
+        try:
+            with self._tx() as conn:
+                cursor = conn.execute(
+                    "INSERT INTO app_user (username, display_name, password_hash, "
+                    "session_secret, role, enabled, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+                    (username, display_name, password_hash, session_secret, role, now, now),
+                )
+                user_id = int(cursor.lastrowid)
+                self._ensure_profile(conn, user_id)
+        except sqlite3.IntegrityError as exc:
+            raise ConflictError("nome de usuário já existe") from exc
+        record = self._get_user_record(user_id)
+        assert record is not None
+        return self._serialize_user(record)
+
+    def _get_user_record(self, user_id: int) -> dict | None:
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT * FROM app_user WHERE id = ?", (user_id,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_user(self, user_id: int) -> dict | None:
+        record = self._get_user_record(user_id)
+        if record is None:
+            return None
+
+        class _Row(dict):
+            pass
+
+        return self._serialize_user(_Row(record))  # type: ignore[arg-type]
+
+    def get_user_by_username(self, username: str) -> dict | None:
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT * FROM app_user WHERE username = ? COLLATE NOCASE",
+                (username,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_users(self) -> list[dict]:
+        with self._read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM app_user ORDER BY created_at, id"
+            ).fetchall()
+        return [self._serialize_user(r) for r in rows]
+
+    def count_users(self) -> int:
+        with self._read() as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM app_user").fetchone()[0])
+
+    def count_enabled_admins(self) -> int:
+        with self._read() as conn:
+            return int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM app_user WHERE role = 'admin' AND enabled = 1"
+                ).fetchone()[0]
+            )
+
+    def _get_user_record_or_404(self, user_id: int) -> dict:
+        record = self._get_user_record(user_id)
+        if record is None:
+            raise NotFoundError("usuário não encontrado")
+        return record
+
+    def set_user_password(
+        self, user_id: int, password_hash: str, session_secret: str
+    ) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "UPDATE app_user SET password_hash = ?, session_secret = ?, "
+                "updated_at = ? WHERE id = ?",
+                (password_hash, session_secret, _now_iso(), user_id),
+            )
+
+    def update_user(
+        self, user_id: int, *, display_name: str | None = None, enabled: bool | None = None
+    ) -> dict:
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT display_name, enabled FROM app_user WHERE id = ?", (user_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("usuário não encontrado")
+            conn.execute(
+                "UPDATE app_user SET display_name = ?, enabled = ?, updated_at = ? "
+                "WHERE id = ?",
+                (
+                    row["display_name"] if display_name is None else display_name,
+                    row["enabled"] if enabled is None else (1 if enabled else 0),
+                    _now_iso(),
+                    user_id,
+                ),
+            )
+        record = self._get_user_record(user_id)
+        assert record is not None
+
+        class _Row(dict):
+            pass
+
+        return self._serialize_user(_Row(record))  # type: ignore[arg-type]
+
+    def get_profile_by_id(self, profile_id: int) -> dict | None:
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT * FROM profile WHERE id = ?", (profile_id,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_profile(self, user_id: int = 1) -> dict:
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT * FROM profile WHERE user_id = ?", (user_id,)
+            ).fetchone()
         if row is None:
             return {
                 "id": None,
+                "user_id": user_id,
                 "height_cm": None,
                 "birth_date": None,
                 "sex_parameter": None,
@@ -107,136 +259,187 @@ class Store:
             }
         return dict(row)
 
-    def upsert_profile(self, data: dict) -> dict:
+    def upsert_profile(self, data: dict, user_id: int = 1) -> dict:
         birth_date = data.get("birth_date")
         with self._tx() as conn:
-            self._ensure_profile(conn)
+            profile_id = self._ensure_profile(conn, user_id)
             conn.execute(
                 "UPDATE profile SET height_cm = ?, birth_date = ?, sex_parameter = ?, "
-                "timezone = ?, updated_at = ? WHERE id = 1",
+                "timezone = ?, updated_at = ? WHERE id = ?",
                 (
                     data.get("height_cm"),
                     str(birth_date) if birth_date is not None else None,
                     data.get("sex_parameter"),
                     data.get("timezone") or self.default_timezone,
                     _now_iso(),
+                    profile_id,
                 ),
             )
-        return self.get_profile()
+        return self.get_profile(user_id)
 
-    # -- dispositivo singleton --------------------------------------------
-    def get_device(self) -> dict:
-        with self._read() as conn:
-            row = conn.execute("SELECT * FROM device WHERE id = 1").fetchone()
-        if row is None:
-            return {
-                "id": None,
-                "ble_address": None,
-                "label": None,
-                "service_uuid": SCALE_SERVICE_UUID,
-                "enabled": True,
-                "created_at": None,
-                "updated_at": None,
-            }
+    # -- dispositivos (balanças por perfil) -----------------------------------
+    @staticmethod
+    def _serialize_device(row: sqlite3.Row) -> dict:
         result = dict(row)
         result["enabled"] = bool(result["enabled"])
         return result
 
-    def upsert_device(self, data: dict) -> dict:
-        with self._tx() as conn:
-            now = _now_iso()
-            conn.execute(
-                "INSERT INTO device (id, ble_address, label, service_uuid, enabled, "
-                "created_at, updated_at) VALUES (1, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(id) DO UPDATE SET ble_address = excluded.ble_address, "
-                "label = excluded.label, service_uuid = excluded.service_uuid, "
-                "enabled = excluded.enabled, updated_at = excluded.updated_at",
-                (
-                    data.get("ble_address"),
-                    data.get("label"),
-                    data.get("service_uuid") or SCALE_SERVICE_UUID,
-                    1 if data.get("enabled", True) else 0,
-                    now,
-                    now,
-                ),
-            )
-        return self.get_device()
+    def list_devices(self, profile_id: int | None = None) -> list[dict]:
+        with self._read() as conn:
+            if profile_id is None:
+                rows = conn.execute(
+                    "SELECT * FROM device ORDER BY created_at, id"
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM device WHERE profile_id = ? ORDER BY created_at, id",
+                    (profile_id,),
+                ).fetchall()
+        return [self._serialize_device(r) for r in rows]
 
-    # -- configurações (ex.: Wu experimental) ---------------------------------
-    def wu_experimental_enabled(self) -> tuple[bool, str]:
-        """(habilitado, fonte): banco salvo tem prioridade sobre o env inicial."""
-        if self._wu_saved_cache is not None:
-            return self._wu_saved_cache, "saved"
+    def get_device_record(self, device_id: int) -> dict:
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT * FROM device WHERE id = ?", (device_id,)
+            ).fetchone()
+        if row is None:
+            raise NotFoundError("balança não encontrada")
+        return self._serialize_device(row)
+
+    def create_device(
+        self,
+        profile_id: int,
+        *,
+        ble_address: str,
+        label: str | None = None,
+        service_uuid: str | None = None,
+        protocol: str = "xiaomi_mibfs_v1",
+        enabled: bool = True,
+    ) -> dict:
+        now = _now_iso()
+        try:
+            with self._tx() as conn:
+                cursor = conn.execute(
+                    "INSERT INTO device (profile_id, ble_address, label, service_uuid, "
+                    "protocol, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        profile_id,
+                        ble_address.strip().upper(),
+                        label,
+                        (service_uuid or SCALE_SERVICE_UUID).lower(),
+                        protocol,
+                        1 if enabled else 0,
+                        now,
+                        now,
+                    ),
+                )
+                device_id = int(cursor.lastrowid)
+        except sqlite3.IntegrityError as exc:
+            raise ConflictError("endereço já cadastrado para esta ou outra conta") from exc
+        return self.get_device_record(device_id)
+
+    def update_device(self, device_id: int, patch: dict) -> dict:
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM device WHERE id = ?", (device_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("balança não encontrada")
+            values = {
+                "profile_id": patch.get("profile_id", row["profile_id"]),
+                "ble_address": (
+                    patch["ble_address"].strip().upper()
+                    if patch.get("ble_address")
+                    else row["ble_address"]
+                ),
+                "label": patch.get("label", row["label"]),
+                "service_uuid": (
+                    patch["service_uuid"].lower()
+                    if patch.get("service_uuid")
+                    else row["service_uuid"]
+                ),
+                "protocol": patch.get("protocol", row["protocol"]),
+                "enabled": (
+                    (1 if patch["enabled"] else 0)
+                    if "enabled" in patch
+                    else row["enabled"]
+                ),
+            }
+            try:
+                conn.execute(
+                    "UPDATE device SET profile_id = ?, ble_address = ?, label = ?, "
+                    "service_uuid = ?, protocol = ?, enabled = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (*values.values(), _now_iso(), device_id),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError("endereço já cadastrado para esta ou outra conta") from exc
+        return self.get_device_record(device_id)
+
+    def delete_device(self, device_id: int) -> None:
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT id FROM device WHERE id = ?", (device_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("balança não encontrada")
+            used = conn.execute(
+                "SELECT 1 FROM measurement WHERE device_id = ? LIMIT 1", (device_id,)
+            ).fetchone()
+            if used is not None:
+                raise ConflictError(
+                    "balança com medições não pode ser excluída; desative-a em vez disso"
+                )
+            conn.execute("DELETE FROM device WHERE id = ?", (device_id,))
+
+    def list_device_routes(self) -> list[dict]:
+        """Rotas habilitadas para o coletor: endereço -> dono/protocolo."""
+        with self._read() as conn:
+            rows = conn.execute(
+                "SELECT d.ble_address, d.profile_id, d.id AS device_id, d.protocol, "
+                "d.service_uuid FROM device d WHERE d.enabled = 1"
+            ).fetchall()
+        return [
+            {
+                "address": r["ble_address"].upper(),
+                "profile_id": int(r["profile_id"]),
+                "device_id": int(r["device_id"]),
+                "protocol": r["protocol"],
+                "service_uuid": (r["service_uuid"] or SCALE_SERVICE_UUID).lower(),
+            }
+            for r in rows
+        ]
+
+    # -- configurações por usuário (ex.: Wu experimental) -----------------------
+    def wu_experimental_enabled(self, user_id: int = 1) -> tuple[bool, str]:
+        """(habilitado, fonte): preferência salva do usuário > env inicial."""
+        if user_id in self._wu_saved_cache:
+            return self._wu_saved_cache[user_id], "saved"
         try:
             with self._read() as conn:
                 row = conn.execute(
-                    "SELECT value FROM app_setting WHERE key = 'wu_experimental'"
+                    "SELECT value FROM user_setting WHERE user_id = ? AND key = 'wu_experimental'",
+                    (user_id,),
                 ).fetchone()
         except sqlite3.Error:
             return self.enable_wu_experimental, "environment"
         if row is None:
             return self.enable_wu_experimental, "environment"
         enabled = row["value"] == "1"
-        self._wu_saved_cache = enabled
+        self._wu_saved_cache[user_id] = enabled
         return enabled, "saved"
 
-    def set_wu_experimental(self, enabled: bool) -> None:
+    def set_wu_experimental(self, enabled: bool, user_id: int = 1) -> None:
         with self._tx() as conn:
             conn.execute(
-                "INSERT INTO app_setting (key, value, updated_at) VALUES "
-                "('wu_experimental', ?, ?) ON CONFLICT(key) DO UPDATE SET "
+                "INSERT INTO user_setting (user_id, key, value, updated_at) VALUES "
+                "(?, 'wu_experimental', ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET "
                 "value = excluded.value, updated_at = excluded.updated_at",
-                ("1" if enabled else "0", _now_iso()),
+                (user_id, "1" if enabled else "0", _now_iso()),
             )
-        self._wu_saved_cache = bool(enabled)
-
-    # -- autenticação singleton ----------------------------------------------
-    def get_auth(self) -> dict | None:
-        with self._read() as conn:
-            row = conn.execute("SELECT * FROM auth WHERE id = 1").fetchone()
-        return dict(row) if row is not None else None
-
-    def create_auth(self, password_hash: str, session_secret: str) -> None:
-        now = _now_iso()
-        with self._tx() as conn:
-            conn.execute(
-                "INSERT INTO auth (id, password_hash, session_secret, created_at, "
-                "updated_at) VALUES (1, ?, ?, ?, ?)",
-                (password_hash, session_secret, now, now),
-            )
-
-    def update_auth_password(
-        self, password_hash: str, session_secret: str
-    ) -> None:
-        with self._tx() as conn:
-            conn.execute(
-                "UPDATE auth SET password_hash = ?, session_secret = ?, "
-                "updated_at = ? WHERE id = 1",
-                (password_hash, session_secret, _now_iso()),
-            )
+        self._wu_saved_cache[user_id] = bool(enabled)
 
     # -- medições -----------------------------------------------------------
-    def _ensure_device_id(
-        self, conn: sqlite3.Connection, address: str | None
-    ) -> int | None:
-        row = conn.execute("SELECT ble_address FROM device WHERE id = 1").fetchone()
-        if row is None:
-            if not address:
-                return None
-            now = _now_iso()
-            conn.execute(
-                "INSERT INTO device (id, ble_address, service_uuid, enabled, created_at, "
-                "updated_at) VALUES (1, ?, ?, 1, ?, ?)",
-                (address, SCALE_SERVICE_UUID, now, now),
-            )
-            return 1
-        if address and not row["ble_address"]:
-            conn.execute(
-                "UPDATE device SET ble_address = ?, updated_at = ? WHERE id = 1",
-                (address, _now_iso()),
-            )
-        return 1
-
     @staticmethod
     def _official_exists(
         conn: sqlite3.Connection,
@@ -279,7 +482,7 @@ class Store:
             age_years=age_years,
             sex_parameter=profile_row["sex_parameter"],
             impedance_ohm=impedance_ohm,
-            enable_wu=self.wu_experimental_enabled()[0],
+            enable_wu=self.wu_experimental_enabled(int(profile_row["user_id"]))[0],
         )
         now = _now_iso()
         for r in results:
@@ -403,9 +606,12 @@ class Store:
         return result
 
     @staticmethod
-    def _fetch(conn: sqlite3.Connection, mid: str) -> sqlite3.Row:
+    def _fetch(
+        conn: sqlite3.Connection, mid: str, profile_id: int = 1
+    ) -> sqlite3.Row:
         row = conn.execute(
-            "SELECT * FROM measurement WHERE id = ?", (mid,)
+            "SELECT * FROM measurement WHERE id = ? AND profile_id = ?",
+            (mid, profile_id),
         ).fetchone()
         if row is None:
             raise NotFoundError(f"medição não encontrada: {mid}")
@@ -415,18 +621,17 @@ class Store:
         self,
         session: CompletedSession,
         *,
+        profile_id: int = 1,
+        device_id: int | None = None,
         timezone_name: str,
-        device_address: str | None = None,
     ) -> dict:
         with self._tx() as conn:
-            profile_id = self._ensure_profile(conn)
             existing = conn.execute(
                 "SELECT id FROM measurement WHERE session_id = ?", (session.session_id,)
             ).fetchone()
             if existing is not None:
                 mid = existing["id"]
             else:
-                device_id = self._ensure_device_id(conn, device_address)
                 mid = self._insert_measurement(
                     conn,
                     profile_id=profile_id,
@@ -441,11 +646,12 @@ class Store:
                     raw_payload_hex=session.raw_payload_hex,
                     rssi_dbm=session.rssi_dbm,
                 )
-        return self.get_measurement(mid)
+        return self.get_measurement(mid, profile_id=profile_id)
 
     def create_manual(
         self,
         *,
+        profile_id: int = 1,
         weight_kg: float,
         measured_at: datetime,
         timezone_name: str,
@@ -453,7 +659,6 @@ class Store:
         classification: str | None = None,
     ) -> dict:
         with self._tx() as conn:
-            profile_id = self._ensure_profile(conn)
             mid = self._insert_measurement(
                 conn,
                 profile_id=profile_id,
@@ -468,15 +673,20 @@ class Store:
                 raw_payload_hex=None,
                 rssi_dbm=None,
             )
-        return self.get_measurement(mid)
+        return self.get_measurement(mid, profile_id=profile_id)
 
-    def get_measurement(self, mid: str, *, detail: bool = False) -> dict:
+    def get_measurement(
+        self, mid: str, *, profile_id: int = 1, detail: bool = False
+    ) -> dict:
         with self._read() as conn:
-            return self._serialize(conn, self._fetch(conn, mid), detail=detail)
+            return self._serialize(
+                conn, self._fetch(conn, mid, profile_id), detail=detail
+            )
 
     def list_measurements(
         self,
         *,
+        profile_id: int = 1,
         limit: int = 100,
         offset: int = 0,
         day_from: str | None = None,
@@ -484,7 +694,8 @@ class Store:
         classification: str | None = None,
         source: str | None = None,
     ) -> list[dict]:
-        clauses, params = [], []
+        clauses = ["profile_id = ?"]
+        params: list = [profile_id]
         if day_from:
             clauses.append("local_day >= ?")
             params.append(day_from)
@@ -506,9 +717,11 @@ class Store:
             ).fetchall()
             return [self._serialize(conn, r) for r in rows]
 
-    def update_measurement(self, mid: str, patch: dict) -> dict:
+    def update_measurement(
+        self, mid: str, patch: dict, profile_id: int = 1
+    ) -> dict:
         with self._tx() as conn:
-            row = self._fetch(conn, mid)
+            row = self._fetch(conn, mid, profile_id)
             data_fields = {"weight_kg", "impedance_ohm", "measured_at"} & patch.keys()
             if row["source"] == "ble" and data_fields:
                 raise ConflictError(
@@ -569,11 +782,11 @@ class Store:
                     impedance_ohm=patch.get("impedance_ohm", row["impedance_ohm"]),
                     local_day=new_day,
                 )
-        return self.get_measurement(mid)
+        return self.get_measurement(mid, profile_id=profile_id)
 
-    def delete_measurement(self, mid: str) -> None:
+    def delete_measurement(self, mid: str, profile_id: int = 1) -> None:
         with self._tx() as conn:
-            self._fetch(conn, mid)
+            self._fetch(conn, mid, profile_id)
             conn.execute("DELETE FROM measurement WHERE id = ?", (mid,))
 
     # -- dashboard e trends ---------------------------------------------------
@@ -590,17 +803,20 @@ class Store:
             return None, 0
         return sum(values) / len(values), len(values)
 
-    def dashboard(self) -> dict:
+    def dashboard(self, profile_id: int = 1) -> dict:
         with self._read() as conn:
             rows = conn.execute(
-                "SELECT * FROM measurement WHERE classification = 'official' "
-                "ORDER BY measured_at_utc DESC, created_at DESC LIMIT 2"
+                "SELECT * FROM measurement WHERE profile_id = ? "
+                "AND classification = 'official' "
+                "ORDER BY measured_at_utc DESC, created_at DESC LIMIT 2",
+                (profile_id,),
             ).fetchall()
             latest = self._serialize(conn, rows[0]) if rows else None
             previous = self._serialize(conn, rows[1]) if len(rows) > 1 else None
             points = conn.execute(
                 "SELECT local_day, weight_kg FROM measurement "
-                "WHERE classification = 'official'"
+                "WHERE profile_id = ? AND classification = 'official'",
+                (profile_id,),
             ).fetchall()
         avg, count = (None, 0)
         if latest is not None:
@@ -620,14 +836,17 @@ class Store:
             "trailing_7d_days": count,
         }
 
-    def trends(self, day_from: date, day_to: date) -> dict:
+    def trends(
+        self, day_from: date, day_to: date, profile_id: int = 1
+    ) -> dict:
         window_start = day_from - timedelta(days=6)
         with self._read() as conn:
             rows = conn.execute(
                 "SELECT local_day, weight_kg, impedance_ohm FROM measurement "
-                "WHERE classification = 'official' AND local_day >= ? AND local_day <= ? "
+                "WHERE profile_id = ? AND classification = 'official' "
+                "AND local_day >= ? AND local_day <= ? "
                 "ORDER BY local_day ASC",
-                (window_start.isoformat(), day_to.isoformat()),
+                (profile_id, window_start.isoformat(), day_to.isoformat()),
             ).fetchall()
         points = [(r["local_day"], r["weight_kg"]) for r in rows]
         days = []
@@ -646,10 +865,12 @@ class Store:
             )
         return {"from": day_from.isoformat(), "to": day_to.isoformat(), "days": days}
 
-    def export_measurements(self) -> list[dict]:
+    def export_measurements(self, profile_id: int = 1) -> list[dict]:
         with self._read() as conn:
             rows = conn.execute(
-                "SELECT * FROM measurement ORDER BY measured_at_utc ASC, created_at ASC"
+                "SELECT * FROM measurement WHERE profile_id = ? "
+                "ORDER BY measured_at_utc ASC, created_at ASC",
+                (profile_id,),
             ).fetchall()
             return [self._serialize(conn, r, detail=True) for r in rows]
 

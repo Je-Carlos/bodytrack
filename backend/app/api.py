@@ -17,9 +17,11 @@ from .auth import (
     hash_password,
     make_token,
     new_secret,
+    peek_user_id,
     verify_password,
     verify_token,
 )
+from .collector import DeviceRoute
 from .store import ConflictError, NotFoundError, Store
 
 router = APIRouter()
@@ -54,27 +56,52 @@ def _is_secure(request: Request) -> bool:
     return request.url.scheme == "https"
 
 
-def _session_token(request: Request) -> str | None:
+def _public_user(record: dict) -> dict:
+    return {
+        "id": record["id"],
+        "username": record["username"],
+        "display_name": record["display_name"],
+        "role": record["role"],
+        "enabled": bool(record["enabled"]),
+        "created_at": record["created_at"],
+        "updated_at": record["updated_at"],
+    }
+
+
+def _current_user(request: Request) -> dict | None:
+    """Usuário público da sessão válida, ou None (sem sessão/desabilitado)."""
     store = getattr(request.app.state, "store", None)
     if store is None:
         return None
-    row = store.get_auth()
-    if row is None:
+    uid = peek_user_id(request.cookies.get(SESSION_COOKIE))
+    if uid is None:
         return None
-    if verify_token(row["session_secret"], request.cookies.get(SESSION_COOKIE)):
-        return row["session_secret"]
-    return None
+    record = store._get_user_record(uid)
+    if record is None or not record["enabled"]:
+        return None
+    if verify_token(record["session_secret"], request.cookies.get(SESSION_COOKIE)) != uid:
+        return None
+    return _public_user(record)
 
 
-def require_auth(request: Request) -> None:
-    if _session_token(request) is None:
+def require_auth(request: Request) -> dict:
+    user = _current_user(request)
+    if user is None:
         raise HTTPException(status_code=401, detail="não autenticado")
+    return user
 
 
-def _set_session_cookie(response: Response, request: Request, secret: str) -> None:
+def _require_admin(user: dict) -> None:
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="requer administrador")
+
+
+def _set_session_cookie(
+    response: Response, request: Request, secret: str, user_id: int
+) -> None:
     response.set_cookie(
         SESSION_COOKIE,
-        make_token(secret),
+        make_token(secret, user_id),
         max_age=SESSION_MAX_AGE,
         path="/",
         secure=_is_secure(request),
@@ -124,6 +151,7 @@ class ProfileIn(BaseModel):
 
 class ProfileOut(BaseModel):
     id: int | None
+    user_id: int | None = None
     height_cm: float | None
     birth_date: date | None
     sex_parameter: str | None
@@ -135,30 +163,56 @@ class ProfileOut(BaseModel):
 _MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 
 
-class DeviceIn(BaseModel):
+class DeviceCreateIn(BaseModel):
+    ble_address: str
+    label: str | None = Field(default=None, max_length=100)
+    service_uuid: str | None = None
+    protocol: Literal["xiaomi_mibfs_v1"] = "xiaomi_mibfs_v1"
+    enabled: bool = True
+    profile_id: int | None = None
+
+    @field_validator("ble_address")
+    @classmethod
+    def _mac(cls, value: str) -> str:
+        if not _MAC_RE.match(value.strip()):
+            raise ValueError("endereço BLE inválido (esperado AA:BB:CC:DD:EE:FF)")
+        return value.strip().upper()
+
+
+class DeviceUpdateIn(BaseModel):
     ble_address: str | None = None
     label: str | None = Field(default=None, max_length=100)
     service_uuid: str | None = None
-    enabled: bool = True
+    protocol: Literal["xiaomi_mibfs_v1"] | None = None
+    enabled: bool | None = None
+    profile_id: int | None = None
 
     @field_validator("ble_address")
     @classmethod
     def _mac(cls, value: str | None) -> str | None:
         if value is None:
             return value
-        if not _MAC_RE.match(value):
+        if not _MAC_RE.match(value.strip()):
             raise ValueError("endereço BLE inválido (esperado AA:BB:CC:DD:EE:FF)")
-        return value.upper()
+        return value.strip().upper()
 
 
 class DeviceOut(BaseModel):
-    id: int | None
-    ble_address: str | None
+    id: int
+    profile_id: int
+    ble_address: str
     label: str | None
     service_uuid: str
+    protocol: str
     enabled: bool
-    created_at: str | None
-    updated_at: str | None
+    created_at: str
+    updated_at: str
+
+
+class DiscoveryOut(BaseModel):
+    active: bool
+    expires_at: str | None
+    candidates: list[dict]
 
 
 class WuSettingOut(BaseModel):
@@ -218,9 +272,66 @@ class MeasurementDetailOut(MeasurementOut):
     rssi_dbm: int | None
 
 
+class UserOut(BaseModel):
+    id: int
+    username: str
+    display_name: str | None
+    role: str
+    enabled: bool
+    created_at: str
+    updated_at: str
+
+
+_USERNAME_RE = re.compile(r"^[a-z0-9_.-]{2,50}$")
+
+
+def _check_username(value: str) -> str:
+    normalized = value.strip().lower()
+    if not _USERNAME_RE.match(normalized):
+        raise ValueError("usuário inválido (use letras minúsculas, números, _ . -)")
+    return normalized
+
+
+class SetupIn(BaseModel):
+    username: str = Field(min_length=2, max_length=50)
+    display_name: str | None = Field(default=None, max_length=80)
+    password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("username")
+    @classmethod
+    def _user(cls, value: str) -> str:
+        return _check_username(value)
+
+
+class LoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=50)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class UserCreateIn(BaseModel):
+    username: str = Field(min_length=2, max_length=50)
+    display_name: str | None = Field(default=None, max_length=80)
+    password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("username")
+    @classmethod
+    def _user(cls, value: str) -> str:
+        return _check_username(value)
+
+
+class UserUpdateIn(BaseModel):
+    display_name: str | None = Field(default=None, max_length=80)
+    enabled: bool | None = None
+
+
+class PasswordResetIn(BaseModel):
+    new_password: str = Field(min_length=8, max_length=128)
+
+
 class AuthStatusOut(BaseModel):
     initialized: bool
     authenticated: bool
+    user: UserOut | None = None
 
 
 class PasswordIn(BaseModel):
@@ -237,10 +348,12 @@ class PasswordChangeIn(BaseModel):
 
 def _auth_status(request: Request) -> AuthStatusOut:
     store = getattr(request.app.state, "store", None)
-    row = store.get_auth() if store is not None else None
+    initialized = store.count_users() > 0 if store is not None else False
+    user = _current_user(request)
     return AuthStatusOut(
-        initialized=row is not None,
-        authenticated=_session_token(request) is not None,
+        initialized=initialized,
+        authenticated=user is not None,
+        user=UserOut(**user) if user is not None else None,
     )
 
 
@@ -250,26 +363,40 @@ def get_auth_status(request: Request) -> AuthStatusOut:
 
 
 @router.post("/auth/setup", response_model=AuthStatusOut, status_code=201)
-def setup_auth(payload: PasswordIn, request: Request, response: Response) -> AuthStatusOut:
+def setup_auth(payload: SetupIn, request: Request, response: Response) -> AuthStatusOut:
     store = _store(request)
-    if store.get_auth() is not None:
-        raise HTTPException(status_code=409, detail="senha já definida")
+    if store.count_users() > 0:
+        raise HTTPException(status_code=409, detail="primeiro usuário já criado")
     secret = new_secret()
-    store.create_auth(hash_password(payload.password), secret)
-    _set_session_cookie(response, request, secret)
-    return AuthStatusOut(initialized=True, authenticated=True)
+    user = _run(
+        lambda: store.create_user(
+            username=payload.username,
+            display_name=payload.display_name,
+            password_hash=hash_password(payload.password),
+            session_secret=secret,
+            role="admin",
+        )
+    )
+    _set_session_cookie(response, request, secret, user["id"])
+    return AuthStatusOut(initialized=True, authenticated=True, user=UserOut(**user))
 
 
 @router.post("/auth/login", response_model=AuthStatusOut)
-def login(payload: PasswordIn, request: Request, response: Response) -> AuthStatusOut:
+def login(payload: LoginIn, request: Request, response: Response) -> AuthStatusOut:
     store = _store(request)
-    row = store.get_auth()
-    if row is None:
-        raise HTTPException(status_code=409, detail="nenhuma senha definida")
-    if not verify_password(payload.password, row["password_hash"]):
-        raise HTTPException(status_code=401, detail="senha inválida")
-    _set_session_cookie(response, request, row["session_secret"])
-    return AuthStatusOut(initialized=True, authenticated=True)
+    if store.count_users() == 0:
+        raise HTTPException(status_code=409, detail="nenhum usuário criado")
+    record = store.get_user_by_username(payload.username)
+    if (
+        record is None
+        or not record["enabled"]
+        or not verify_password(payload.password, record["password_hash"])
+    ):
+        raise HTTPException(status_code=401, detail="usuário ou senha inválidos")
+    _set_session_cookie(response, request, record["session_secret"], record["id"])
+    return AuthStatusOut(
+        initialized=True, authenticated=True, user=UserOut(**_public_user(record))
+    )
 
 
 @router.post("/auth/logout", status_code=204)
@@ -286,17 +413,88 @@ def change_password(
     payload: PasswordChangeIn,
     request: Request,
     response: Response,
-    _auth: None = Depends(require_auth),
+    current_user: dict = Depends(require_auth),
 ) -> AuthStatusOut:
     store = _store(request)
-    row = store.get_auth()
-    assert row is not None  # require_auth garantiu sessão válida
-    if not verify_password(payload.current_password, row["password_hash"]):
+    record = store._get_user_record(current_user["id"])
+    assert record is not None
+    if not verify_password(payload.current_password, record["password_hash"]):
         raise HTTPException(status_code=401, detail="senha atual inválida")
     secret = new_secret()  # rotaciona: invalida todas as sessões anteriores
-    store.update_auth_password(hash_password(payload.new_password), secret)
-    _set_session_cookie(response, request, secret)
-    return AuthStatusOut(initialized=True, authenticated=True)
+    store.set_user_password(current_user["id"], hash_password(payload.new_password), secret)
+    _set_session_cookie(response, request, secret, current_user["id"])
+    return AuthStatusOut(initialized=True, authenticated=True, user=UserOut(**current_user))
+
+
+# -- usuários (admin) ------------------------------------------------------------
+
+
+@router.get("/users", response_model=list[UserOut])
+def list_users(
+    request: Request, current_user: dict = Depends(require_auth)
+) -> list[dict]:
+    _require_admin(current_user)
+    return _run(lambda: _store(request).list_users())
+
+
+@router.post("/users", response_model=UserOut, status_code=201)
+def create_user(
+    payload: UserCreateIn,
+    request: Request,
+    current_user: dict = Depends(require_auth),
+) -> dict:
+    _require_admin(current_user)
+    return _run(
+        lambda: _store(request).create_user(
+            username=payload.username,
+            display_name=payload.display_name,
+            password_hash=hash_password(payload.password),
+            session_secret=new_secret(),
+            role="user",
+        )
+    )
+
+
+@router.put("/users/{user_id}", response_model=UserOut)
+def update_user(
+    user_id: int,
+    payload: UserUpdateIn,
+    request: Request,
+    current_user: dict = Depends(require_auth),
+) -> dict:
+    _require_admin(current_user)
+    store = _store(request)
+    record = _run(lambda: store._get_user_record_or_404(user_id))
+    if payload.enabled is False:
+        if user_id == current_user["id"]:
+            raise HTTPException(status_code=409, detail="você não pode desativar a si mesmo")
+        if record["role"] == "admin" and store.count_enabled_admins() <= 1:
+            raise HTTPException(status_code=409, detail="não é possível desativar o último administrador")
+    return _run(
+        lambda: store.update_user(
+            user_id, display_name=payload.display_name, enabled=payload.enabled
+        )
+    )
+
+
+@router.put("/users/{user_id}/password", response_model=UserOut)
+def reset_user_password(
+    user_id: int,
+    payload: PasswordResetIn,
+    request: Request,
+    current_user: dict = Depends(require_auth),
+) -> dict:
+    _require_admin(current_user)
+    store = _store(request)
+    _run(lambda: store._get_user_record_or_404(user_id))
+    _run(
+        lambda: store.set_user_password(
+            user_id, hash_password(payload.new_password), new_secret()
+        )
+    )
+    record = store._get_user_record(user_id)
+    assert record is not None
+    return _public_user(record)
 
 
 # -- status ------------------------------------------------------------------
@@ -328,52 +526,168 @@ def get_status(request: Request) -> StatusResponse:
 
 
 @router.get("/profile", response_model=ProfileOut)
-def get_profile(request: Request, _auth: None = Depends(require_auth)) -> dict:
-    return _run(lambda: _store(request).get_profile())
+def get_profile(
+    request: Request, current_user: dict = Depends(require_auth)
+) -> dict:
+    return _run(lambda: _store(request).get_profile(current_user["id"]))
 
 
 @router.put("/profile", response_model=ProfileOut)
 def put_profile(
-    payload: ProfileIn, request: Request, _auth: None = Depends(require_auth)
+    payload: ProfileIn,
+    request: Request,
+    current_user: dict = Depends(require_auth),
 ) -> dict:
-    return _run(lambda: _store(request).upsert_profile(payload.model_dump()))
+    return _run(
+        lambda: _store(request).upsert_profile(
+            payload.model_dump(), user_id=current_user["id"]
+        )
+    )
 
 
-@router.get("/device", response_model=DeviceOut)
-def get_device(request: Request, _auth: None = Depends(require_auth)) -> dict:
-    return _run(lambda: _store(request).get_device())
+def _sync_collector_devices(request: Request, store: Store) -> None:
+    collector = getattr(request.app.state, "collector", None)
+    if collector is not None and hasattr(collector, "set_devices"):
+        collector.set_devices(
+            [DeviceRoute(**r) for r in store.list_device_routes()]
+        )
 
 
-@router.put("/device", response_model=DeviceOut)
-def put_device(
-    payload: DeviceIn, request: Request, _auth: None = Depends(require_auth)
+def _own_profile_id(store: Store, current_user: dict, *, create: bool = False) -> int | None:
+    return store.profile_id_for_user(current_user["id"], create=create)
+
+
+@router.get("/devices", response_model=list[DeviceOut])
+def list_devices(
+    request: Request, current_user: dict = Depends(require_auth)
+) -> list[dict]:
+    store = _store(request)
+    if current_user["role"] == "admin":
+        return _run(lambda: store.list_devices())
+    own = _own_profile_id(store, current_user)
+    if own is None:
+        return []
+    return _run(lambda: store.list_devices(own))
+
+
+@router.post("/devices/discovery", response_model=DiscoveryOut)
+async def start_discovery(
+    request: Request, current_user: dict = Depends(require_auth)
 ) -> dict:
-    return _run(lambda: _store(request).upsert_device(payload.model_dump()))
+    collector = getattr(request.app.state, "collector", None)
+    if collector is None:
+        raise HTTPException(status_code=503, detail="coletor não inicializado")
+    if not getattr(collector, "is_enabled", True):
+        raise HTTPException(status_code=409, detail="coletor desligado (modo teste)")
+    await collector.start_discovery(60.0)
+    return collector.discovery_snapshot()
+
+
+@router.get("/devices/discovery", response_model=DiscoveryOut)
+def get_discovery(
+    request: Request, current_user: dict = Depends(require_auth)
+) -> dict:
+    collector = getattr(request.app.state, "collector", None)
+    if collector is None or not hasattr(collector, "discovery_snapshot"):
+        return {"active": False, "expires_at": None, "candidates": []}
+    return collector.discovery_snapshot()
+
+
+@router.post("/devices", response_model=DeviceOut, status_code=201)
+def create_device(
+    payload: DeviceCreateIn,
+    request: Request,
+    current_user: dict = Depends(require_auth),
+) -> dict:
+    store = _store(request)
+    own_pid = _own_profile_id(store, current_user, create=True)
+    target_pid = payload.profile_id or own_pid
+    if target_pid != own_pid:
+        _require_admin(current_user)
+        if store.get_profile_by_id(target_pid) is None:
+            raise HTTPException(status_code=404, detail="perfil não encontrado")
+    device = _run(
+        lambda: store.create_device(
+            target_pid,
+            ble_address=payload.ble_address,
+            label=payload.label,
+            service_uuid=payload.service_uuid,
+            protocol=payload.protocol,
+            enabled=payload.enabled,
+        )
+    )
+    _sync_collector_devices(request, store)
+    return device
+
+
+@router.put("/devices/{device_id}", response_model=DeviceOut)
+def update_device(
+    device_id: int,
+    payload: DeviceUpdateIn,
+    request: Request,
+    current_user: dict = Depends(require_auth),
+) -> dict:
+    store = _store(request)
+    device = _run(lambda: store.get_device_record(device_id))
+    own_pid = _own_profile_id(store, current_user)
+    if current_user["role"] != "admin" and device["profile_id"] != own_pid:
+        raise HTTPException(status_code=404, detail="balança não encontrada")
+    patch = {
+        field: getattr(payload, field)
+        for field in payload.model_fields_set
+    }
+    if "profile_id" in patch and patch["profile_id"] != device["profile_id"]:
+        _require_admin(current_user)
+        if store.get_profile_by_id(patch["profile_id"]) is None:
+            raise HTTPException(status_code=404, detail="perfil não encontrado")
+    updated = _run(lambda: store.update_device(device_id, patch))
+    _sync_collector_devices(request, store)
+    return updated
+
+
+@router.delete("/devices/{device_id}", status_code=204)
+def delete_device(
+    device_id: int,
+    request: Request,
+    current_user: dict = Depends(require_auth),
+) -> Response:
+    store = _store(request)
+    device = _run(lambda: store.get_device_record(device_id))
+    own_pid = _own_profile_id(store, current_user)
+    if current_user["role"] != "admin" and device["profile_id"] != own_pid:
+        raise HTTPException(status_code=404, detail="balança não encontrada")
+    _run(lambda: store.delete_device(device_id))
+    _sync_collector_devices(request, store)
+    return Response(status_code=204)
 
 
 @router.get("/settings/wu", response_model=WuSettingOut)
 def get_wu_setting(
-    request: Request, _auth: None = Depends(require_auth)
+    request: Request, current_user: dict = Depends(require_auth)
 ) -> WuSettingOut:
-    enabled, source = _store(request).wu_experimental_enabled()
+    enabled, source = _store(request).wu_experimental_enabled(current_user["id"])
     return WuSettingOut(enabled=enabled, source=source)  # type: ignore[arg-type]
 
 
 @router.put("/settings/wu", response_model=WuSettingOut)
 def put_wu_setting(
-    payload: WuSettingIn, request: Request, _auth: None = Depends(require_auth)
+    payload: WuSettingIn,
+    request: Request,
+    current_user: dict = Depends(require_auth),
 ) -> WuSettingOut:
-    _store(request).set_wu_experimental(payload.enabled)
+    _store(request).set_wu_experimental(payload.enabled, current_user["id"])
     return WuSettingOut(enabled=payload.enabled, source="saved")
 
 
 # -- medições ------------------------------------------------------------------
 
 
-def _resolve_tz(request: Request, store: Store, tz: str | None) -> str:
+def _resolve_tz(
+    request: Request, store: Store, current_user: dict, tz: str | None
+) -> str:
     if tz:
         return tz
-    profile = _run(store.get_profile)
+    profile = _run(lambda: store.get_profile(current_user["id"]))
     return profile["timezone"] or request.app.state.settings.timezone_default
 
 
@@ -387,12 +701,16 @@ def _aware(dt: datetime | None, tz_name: str) -> datetime:
 
 @router.post("/measurements", response_model=MeasurementOut, status_code=201)
 def create_measurement(
-    payload: ManualIn, request: Request, _auth: None = Depends(require_auth)
+    payload: ManualIn,
+    request: Request,
+    current_user: dict = Depends(require_auth),
 ) -> dict:
     store = _store(request)
-    tz_name = _resolve_tz(request, store, payload.timezone)
+    tz_name = _resolve_tz(request, store, current_user, payload.timezone)
+    profile_id = store.ensure_profile(current_user["id"])
     return _run(
         lambda: store.create_manual(
+            profile_id=profile_id,
             weight_kg=payload.weight_kg,
             impedance_ohm=payload.impedance_ohm,
             measured_at=_aware(payload.measured_at, tz_name),
@@ -411,10 +729,15 @@ def list_measurements(
     to_day: date | None = Query(default=None, alias="to"),
     classification: Literal["official", "extra"] | None = None,
     source: Literal["ble", "manual"] | None = None,
-    _auth: None = Depends(require_auth),
+    current_user: dict = Depends(require_auth),
 ) -> list[dict]:
+    store = _store(request)
+    pid = _own_profile_id(store, current_user)
+    if pid is None:
+        return []
     return _run(
-        lambda: _store(request).list_measurements(
+        lambda: store.list_measurements(
+            profile_id=pid,
             limit=limit,
             offset=offset,
             day_from=from_day.isoformat() if from_day else None,
@@ -427,9 +750,15 @@ def list_measurements(
 
 @router.get("/measurements/{measurement_id}", response_model=MeasurementDetailOut)
 def get_measurement(
-    measurement_id: str, request: Request, _auth: None = Depends(require_auth)
+    measurement_id: str,
+    request: Request,
+    current_user: dict = Depends(require_auth),
 ) -> dict:
-    return _run(lambda: _store(request).get_measurement(measurement_id, detail=True))
+    store = _store(request)
+    pid = _own_profile_id(store, current_user) or -1
+    return _run(
+        lambda: store.get_measurement(measurement_id, profile_id=pid, detail=True)
+    )
 
 
 @router.patch("/measurements/{measurement_id}", response_model=MeasurementOut)
@@ -437,9 +766,10 @@ def patch_measurement(
     measurement_id: str,
     payload: PatchIn,
     request: Request,
-    _auth: None = Depends(require_auth),
+    current_user: dict = Depends(require_auth),
 ) -> dict:
     store = _store(request)
+    pid = _own_profile_id(store, current_user) or -1
     fields = payload.model_fields_set
     patch: dict = {}
     if "classification" in fields:
@@ -453,17 +783,23 @@ def patch_measurement(
     if "measured_at" in fields and payload.measured_at is not None:
         tz_name = patch.get("timezone_name")
         if tz_name is None:
-            current = _run(lambda: store.get_measurement(measurement_id))
+            current = _run(
+                lambda: store.get_measurement(measurement_id, profile_id=pid)
+            )
             tz_name = current["timezone_at_capture"]
         patch["measured_at"] = _aware(payload.measured_at, tz_name)
-    return _run(lambda: store.update_measurement(measurement_id, patch))
+    return _run(lambda: store.update_measurement(measurement_id, patch, pid))
 
 
 @router.delete("/measurements/{measurement_id}", status_code=204)
 def delete_measurement(
-    measurement_id: str, request: Request, _auth: None = Depends(require_auth)
+    measurement_id: str,
+    request: Request,
+    current_user: dict = Depends(require_auth),
 ) -> Response:
-    _run(lambda: _store(request).delete_measurement(measurement_id))
+    store = _store(request)
+    pid = _own_profile_id(store, current_user) or -1
+    _run(lambda: store.delete_measurement(measurement_id, pid))
     return Response(status_code=204)
 
 
@@ -504,8 +840,12 @@ def _collector_out(request: Request) -> CollectorStatus:
 
 
 @router.get("/dashboard", response_model=DashboardOut)
-def get_dashboard(request: Request, _auth: None = Depends(require_auth)) -> dict:
-    data = _run(lambda: _store(request).dashboard())
+def get_dashboard(
+    request: Request, current_user: dict = Depends(require_auth)
+) -> dict:
+    store = _store(request)
+    pid = _own_profile_id(store, current_user) or -1
+    data = _run(lambda: store.dashboard(pid))
     data["collector"] = _collector_out(request)
     return data
 
@@ -515,11 +855,12 @@ def get_trends(
     request: Request,
     from_day: date | None = Query(default=None, alias="from"),
     to_day: date | None = Query(default=None, alias="to"),
-    _auth: None = Depends(require_auth),
+    current_user: dict = Depends(require_auth),
 ) -> dict:
     store = _store(request)
+    pid = _own_profile_id(store, current_user) or -1
     if to_day is None:
-        tz_name = _run(store.get_profile)["timezone"] or (
+        tz_name = _run(lambda: store.get_profile(current_user["id"]))["timezone"] or (
             request.app.state.settings.timezone_default
         )
         to_day = datetime.now(ZoneInfo(tz_name)).date()
@@ -527,16 +868,18 @@ def get_trends(
         from_day = to_day - timedelta(days=29)
     if from_day > to_day:
         raise HTTPException(status_code=422, detail="'from' maior que 'to'")
-    return _run(lambda: store.trends(from_day, to_day))
+    return _run(lambda: store.trends(from_day, to_day, pid))
 
 
 @router.get("/export")
 def export_data(
     request: Request,
     format: Literal["csv", "json"] = "json",
-    _auth: None = Depends(require_auth),
+    current_user: dict = Depends(require_auth),
 ):
-    rows = _run(lambda: _store(request).export_measurements())
+    store = _store(request)
+    pid = _own_profile_id(store, current_user) or -1
+    rows = _run(lambda: store.export_measurements(pid))
     if format == "json":
         return JSONResponse(
             content={
@@ -592,8 +935,9 @@ def export_data(
 
 @router.get("/backup")
 def download_backup(
-    request: Request, _auth: None = Depends(require_auth)
+    request: Request, current_user: dict = Depends(require_auth)
 ) -> Response:
+    _require_admin(current_user)
     store = _store(request)
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".db")
     tmp.close()

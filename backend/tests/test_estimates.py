@@ -9,6 +9,13 @@ from app.store import Store
 def make_store(tmp_path, **kw):
     s = Store(str(tmp_path / "app.db"), **kw)
     s.migrate()
+    s.create_user(
+        username="jean",
+        display_name="Jean",
+        password_hash="x",
+        session_secret="y",
+        role="admin",
+    )
     return s
 
 

@@ -13,6 +13,14 @@ WHEN = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
 def make_store(tmp_path, **kw):
     s = Store(str(tmp_path / "app.db"), **kw)
     s.migrate()
+    if s.get_user_by_username("jean") is None:
+        s.create_user(
+            username="jean",
+            display_name="Jean",
+            password_hash="x",
+            session_secret="y",
+            role="admin",
+        )
     s.upsert_profile(
         {
             "height_cm": 175.0,
@@ -81,7 +89,7 @@ def api_client(tmp_path):
     )
     with TestClient(create_app(s)) as c:
         assert (
-            c.post("/api/v1/auth/setup", json={"password": "senha-de-teste-123"}).status_code
+            c.post("/api/v1/auth/setup", json={"username": "jean", "display_name": "Jean", "password": "senha-de-teste-123"}).status_code
             == 201
         )
         c.put(

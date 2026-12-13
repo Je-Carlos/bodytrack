@@ -5,11 +5,57 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from .api import router
-from .collector import Collector
+from .collector import Collector, DeviceRoute
 from .config import Settings, get_settings
 from .store import Store
 
 logger = logging.getLogger(__name__)
+
+
+def _initial_routes(store: Store, settings: Settings) -> list[DeviceRoute]:
+    routes = [
+        DeviceRoute(
+            address=r["address"],
+            profile_id=r["profile_id"],
+            device_id=r["device_id"],
+            protocol=r["protocol"],
+            service_uuid=r["service_uuid"],
+        )
+        for r in store.list_device_routes()
+    ]
+    if routes or not settings.ble_device_address:
+        return routes
+    # Legado Fase 2: endereço só por env, sem dispositivo no banco. Persiste
+    # como a balança do primeiro admin para o roteamento por dono valer já.
+    admin = next((u for u in store.list_users() if u["role"] == "admin"), None)
+    if admin is None:
+        return routes
+    profile_id = store.ensure_profile(admin["id"])
+    device = store.create_device(
+        profile_id, ble_address=settings.ble_device_address, enabled=True
+    )
+    return [
+        DeviceRoute(
+            address=device["ble_address"],
+            profile_id=profile_id,
+            device_id=device["id"],
+            protocol=device["protocol"],
+            service_uuid=device["service_uuid"],
+        )
+    ]
+
+
+def routes_from_store(store: Store) -> list[DeviceRoute]:
+    return [
+        DeviceRoute(
+            address=r["address"],
+            profile_id=r["profile_id"],
+            device_id=r["device_id"],
+            protocol=r["protocol"],
+            service_uuid=r["service_uuid"],
+        )
+        for r in store.list_device_routes()
+    ]
 
 
 @asynccontextmanager
@@ -27,29 +73,32 @@ async def lifespan(app: FastAPI):
         store = None
     app.state.store = store
 
-    # Endereço efetivo: banco (configurado pela API) tem prioridade sobre env.
-    device_address = settings.ble_device_address
-    device_enabled = True
+    routes: list[DeviceRoute] = []
     if store is not None:
-        device_cfg = store.get_device()
-        device_address = device_cfg["ble_address"] or device_address
-        device_enabled = bool(device_cfg["enabled"])
+        try:
+            routes = _initial_routes(store, settings)
+        except Exception:
+            logger.exception("falha ao carregar rotas de dispositivos")
 
-    def _sink(session) -> None:
+    def _sink(session, route: DeviceRoute) -> None:
         current = app.state.store
         if current is None:
             return
-        tz_name = current.get_profile()["timezone"] or settings.timezone_default
+        profile = current.get_profile_by_id(route.profile_id)
+        tz_name = (profile or {}).get("timezone") or settings.timezone_default
         current.insert_session(
-            session, timezone_name=tz_name, device_address=device_address
+            session,
+            profile_id=route.profile_id,
+            device_id=route.device_id,
+            timezone_name=tz_name,
         )
 
     collector = Collector(
-        address=device_address,
+        routes=routes,
         timeout_s=settings.session_timeout_s,
         dedup_window_s=settings.dedup_window_s,
         # Modo teste explícito nunca escaneia de verdade.
-        enabled=not settings.test_mode and device_enabled,
+        enabled=not settings.test_mode,
         on_session=_sink,
     )
     app.state.collector = collector
