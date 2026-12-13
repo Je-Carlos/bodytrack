@@ -89,6 +89,12 @@ export interface Device {
   updated_at: string | null
 }
 
+export interface WuSetting {
+  enabled: boolean
+  source: 'saved' | 'environment'
+  model: string
+}
+
 export class ApiError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -201,6 +207,10 @@ export const api = {
   device: () => request<Device>('/api/v1/device'),
   putDevice: (data: Partial<Device>) =>
     request<Device>('/api/v1/device', jsonInit('PUT', data)),
+
+  wuSetting: () => request<WuSetting>('/api/v1/settings/wu'),
+  putWuSetting: (enabled: boolean) =>
+    request<WuSetting>('/api/v1/settings/wu', jsonInit('PUT', { enabled })),
 
   downloadExport: (format: 'csv' | 'json') =>
     download(`/api/v1/export?format=${format}`, `bodytrack-export.${format}`),

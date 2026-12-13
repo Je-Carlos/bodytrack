@@ -72,14 +72,22 @@ export default function Settings({
   const [dataBusy, setDataBusy] = useState<string | null>(null)
   const [dataError, setDataError] = useState<string | null>(null)
 
+  // Métrica experimental Wu
+  const [wuEnabled, setWuEnabled] = useState(false)
+  const [wuSource, setWuSource] = useState<'saved' | 'environment'>('environment')
+  const [wuBusy, setWuBusy] = useState(false)
+  const [wuMsg, setWuMsg] = useState<string | null>(null)
+  const [wuError, setWuError] = useState<string | null>(null)
+
   const load = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
-      const [profile, device, status] = await Promise.all([
+      const [profile, device, status, wu] = await Promise.all([
         api.profile(),
         api.device(),
         api.status(),
+        api.wuSetting(),
       ])
       setHeight(profile.height_cm !== null ? String(profile.height_cm) : '')
       setBirthDate(profile.birth_date ?? '')
@@ -89,6 +97,8 @@ export default function Settings({
       setLabel(device.label ?? '')
       setServiceUuid(device.service_uuid)
       setEnabled(device.enabled)
+      setWuEnabled(wu.enabled)
+      setWuSource(wu.source)
       setCollector(status.collector)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao carregar os ajustes')
@@ -159,6 +169,26 @@ export default function Settings({
       setPasswordMsg('Senha trocada. Outras sessões foram encerradas.')
     } catch (err) {
       setPasswordError(err instanceof Error ? err.message : 'Erro ao trocar a senha')
+    }
+  }
+
+  async function toggleWu() {
+    setWuError(null)
+    setWuMsg(null)
+    setWuBusy(true)
+    try {
+      const res = await api.putWuSetting(!wuEnabled)
+      setWuEnabled(res.enabled)
+      setWuSource(res.source)
+      setWuMsg(
+        res.enabled
+          ? 'Wu ativado — vale para registros novos, sem reiniciar o servidor.'
+          : 'Wu desativado — vale para registros novos, sem reiniciar o servidor.',
+      )
+    } catch (err) {
+      setWuError(err instanceof Error ? err.message : 'Erro ao alternar a métrica')
+    } finally {
+      setWuBusy(false)
     }
   }
 
@@ -421,12 +451,55 @@ export default function Settings({
       </Card>
 
       <Card title="Métricas experimentais" className="lg:col-span-2">
-        <p className="text-sm leading-relaxed text-muted">
-          A equação de Wu (gordura/massa livre de gordura) está desligada por
-          padrão por não ter validação nesta balança. Ela só é calculada em
-          registros novos quando o servidor é iniciado com{' '}
-          <code className="font-mono text-xs">BODYTRACK_ENABLE_WU_EXPERIMENTAL=1</code> e,
-          mesmo assim, aparece marcada como experimental.
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-ink">
+              Equação de Wu (experimental)
+            </p>
+            <p className="mt-0.5 text-[13px] leading-relaxed text-muted">
+              {wuEnabled ? 'Ativada' : 'Desativada'} ·{' '}
+              {wuSource === 'saved'
+                ? 'preferência salva nesta tela'
+                : 'veio da variável de ambiente do servidor'}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={wuEnabled}
+            aria-label="Ativar ou desativar a métrica experimental Wu"
+            disabled={wuBusy}
+            onClick={() => void toggleWu()}
+            className="flex min-h-11 min-w-11 shrink-0 items-center justify-center disabled:opacity-50"
+          >
+            <span
+              aria-hidden="true"
+              className={`relative block h-8 w-14 rounded-full transition ${
+                wuEnabled ? 'bg-primary' : 'bg-neutral-300'
+              }`}
+            >
+              <span
+                className={`absolute left-1 top-1 h-6 w-6 rounded-full bg-white shadow transition-transform ${
+                  wuEnabled ? 'translate-x-6' : 'translate-x-0'
+                }`}
+              />
+            </span>
+          </button>
+        </div>
+        {wuError && (
+          <div className="mt-3">
+            <ErrorBox message={wuError} />
+          </div>
+        )}
+        <div className="mt-3">
+          <SuccessMsg message={wuMsg} />
+        </div>
+        <p className="mt-3 text-sm leading-relaxed text-muted">
+          Gordura corporal e massa livre de gordura por bioimpedância — sem
+          validação clínica nem compatibilidade elétrica comprovada nesta
+          balança, e massa livre de gordura não é músculo. Alternar aqui
+          vale na hora para registros novos (e edições de manuais), sem
+          reiniciar o servidor; o que já foi gravado não é recalculado.
         </p>
       </Card>
       </div>

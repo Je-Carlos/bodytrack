@@ -72,7 +72,7 @@ flowchart LR
 As estimativas seguem equações publicadas, com modelo, versão, unidade e **snapshot dos inputs** gravados por medição — e nunca são recalculadas em silêncio (editar o perfil não altera o passado; só a edição explícita de um registro manual regrava as dele):
 
 - **IMC** (`BMI_V1`) e **gasto energético de repouso** pela equação de **Mifflin–St Jeor (1990)** — este último só dentro do domínio populacional original (19–78 anos); fora dele (ou sem altura/idade/sexo no perfil) o valor é `null` com motivo legível na tela, nunca um número chutado.
-- A equação de **Wu (2015)** para gordura/massa livre de gordura fica **desligada por padrão** (`experimental_disabled`): não há validação clínica dela nesta balança nem compatibilidade elétrica comprovada. Com `BODYTRACK_ENABLE_WU_EXPERIMENTAL=1`, ela é calculada apenas em registros novos dentro dos domínios (idade 18–75, IMC 15.8–43.1), sempre rotulada como experimental — e massa livre de gordura não é “músculo”.
+- A equação de **Wu (2015)** para gordura/massa livre de gordura fica **desligada por padrão** (`experimental_disabled`): não há validação clínica dela nesta balança nem compatibilidade elétrica comprovada. Pode ser ligada/desligada em **Ajustes → Métricas experimentais** (preferência salva no banco, vale na hora para registros novos) ou pela variável `BODYTRACK_ENABLE_WU_EXPERIMENTAL=1` como estado inicial; dentro dos domínios (idade 18–75, IMC 15.8–43.1), ela é calculada apenas em registros novos, sempre rotulada como experimental — e massa livre de gordura não é “músculo”.
 - **Nada de métricas sem fundamento**: sem massa muscular, água corporal, gordura visceral ou idade metabólica fabricadas.
 
 Detalhes, fontes e limitações em [`docs/BODY_COMPOSITION.md`](docs/BODY_COMPOSITION.md).
@@ -110,7 +110,7 @@ cd backend && .venv/bin/python -m pytest -q
 | `BODYTRACK_DB_PATH` | `backend/data/bodystate.db` | caminho do SQLite |
 | `BODYTRACK_BLE_ADDRESS` | — | endereço da balança (URL/config salva na tela tem prioridade) |
 | `BODYTRACK_SESSION_TIMEOUT_S` | `60` | inatividade que encerra a sessão |
-| `BODYTRACK_ENABLE_WU_EXPERIMENTAL` | desligado | `1` calcula o Wu experimental em registros novos |
+| `BODYTRACK_ENABLE_WU_EXPERIMENTAL` | desligado | estado inicial do Wu; depois alternável em Ajustes, sem reiniciar |
 | `BODYTRACK_TEST_MODE` | desligado | modo de teste explícito (nunca escaneia BLE) |
 
 ## Implantação (resumo)
