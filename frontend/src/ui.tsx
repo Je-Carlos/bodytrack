@@ -252,9 +252,26 @@ export function formatKg(value: number | null | undefined): string {
   return `${numberFmt(1).format(value)} kg`
 }
 
+/** Leitura da balança: exata até a resolução do protocolo (0,005 kg), sem inventar zeros. */
+export function formatReadingNumber(value: number): string {
+  return new Intl.NumberFormat('pt-BR', {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 3,
+  }).format(value)
+}
+
+export function formatReadingKg(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—'
+  return `${formatReadingNumber(value)} kg`
+}
+
 export function formatDelta(value: number): string {
   const sign = value > 0 ? '+' : value < 0 ? '−' : ''
-  return `${sign}${numberFmt(1).format(Math.abs(value))} kg`
+  const abs = new Intl.NumberFormat('pt-BR', {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 3,
+  }).format(Math.abs(value))
+  return `${sign}${abs} kg`
 }
 
 export function formatEstimateValue(value: number | null, unit: string): string {

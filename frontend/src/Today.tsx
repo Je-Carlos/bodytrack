@@ -16,6 +16,7 @@ import {
   formatDelta,
   formatEstimateValue,
   formatKg,
+  formatReadingNumber,
   metricLabel,
   reasonLabel,
   sourceLabel,
@@ -24,13 +25,6 @@ import {
 
 function estimateByKey(estimates: Estimate[], key: string): Estimate | undefined {
   return estimates.find((e) => e.metric_key === key)
-}
-
-function formatWeightNumber(value: number): string {
-  return new Intl.NumberFormat('pt-BR', {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  }).format(value)
 }
 
 /** Dia local (YYYY-MM-DD) de `date` no fuso informado, via Intl. */
@@ -160,7 +154,7 @@ export default function Today({
               </p>
               <p className="mt-2 font-semibold leading-none tracking-tight">
                 <span className="text-[44px] tabular-nums sm:text-6xl">
-                  {formatWeightNumber(latest.weight_kg)}
+                  {formatReadingNumber(latest.weight_kg)}
                 </span>{' '}
                 <span className="text-xl font-medium text-hero-ink/85 sm:text-2xl">kg</span>
               </p>

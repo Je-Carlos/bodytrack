@@ -14,7 +14,7 @@ import {
   classificationLabel,
   formatDateTimeTz,
   formatEstimateValue,
-  formatKg,
+  formatReadingKg,
   inputCls,
   metricLabel,
   reasonLabel,
@@ -431,7 +431,7 @@ export default function History() {
               >
                 <span className="grid items-center gap-x-4 gap-y-1.5 lg:grid-cols-[170px_230px_minmax(0,1fr)_28px]">
                   <span className="text-xl font-semibold tabular-nums text-ink">
-                    {formatKg(m.weight_kg)}
+                    {formatReadingKg(m.weight_kg)}
                   </span>
                   <span className="text-sm tabular-nums text-muted lg:text-[15px]">
                     {formatDateTimeTz(m.measured_at, m.timezone_at_capture)}

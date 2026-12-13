@@ -18,6 +18,7 @@ import {
   formatDay,
   formatDelta,
   formatKg,
+  formatReadingKg,
   formatShortDay,
 } from './ui'
 
@@ -242,10 +243,9 @@ export default function Evolution() {
                   <Tooltip
                     formatter={(value, name) => [
                       typeof value === 'number'
-                        ? `${new Intl.NumberFormat('pt-BR', {
-                            minimumFractionDigits: 1,
-                            maximumFractionDigits: 1,
-                          }).format(value)} kg`
+                        ? name === 'Peso'
+                          ? formatReadingKg(value)
+                          : formatKg(value)
                         : '—',
                       name,
                     ]}
