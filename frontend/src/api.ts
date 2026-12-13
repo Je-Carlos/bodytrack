@@ -12,9 +12,20 @@ export interface StatusResponse {
   server_time_utc: string
 }
 
+export interface AppUser {
+  id: number
+  username: string
+  display_name: string | null
+  role: string
+  enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
 export interface AuthStatus {
   initialized: boolean
   authenticated: boolean
+  user: AppUser | null
 }
 
 export interface Estimate {
@@ -80,13 +91,31 @@ export interface Profile {
 }
 
 export interface Device {
-  id: number | null
-  ble_address: string | null
+  id: number
+  profile_id: number
+  ble_address: string
   label: string | null
   service_uuid: string
+  protocol: string
   enabled: boolean
-  created_at: string | null
-  updated_at: string | null
+  owner_username?: string | null
+  owner_display_name?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface DiscoveryCandidate {
+  address: string
+  name: string | null
+  rssi_dbm: number | null
+  last_seen_at: string
+  stable_seen: boolean
+}
+
+export interface Discovery {
+  active: boolean
+  expires_at: string | null
+  candidates: DiscoveryCandidate[]
 }
 
 export interface WuSetting {
@@ -158,10 +187,16 @@ async function download(path: string, filename: string): Promise<void> {
 
 export const api = {
   authStatus: () => request<AuthStatus>('/api/v1/auth/status'),
-  setup: (password: string) =>
-    request<AuthStatus>('/api/v1/auth/setup', jsonInit('POST', { password })),
-  login: (password: string) =>
-    request<AuthStatus>('/api/v1/auth/login', jsonInit('POST', { password })),
+  setup: (username: string, displayName: string, password: string) =>
+    request<AuthStatus>(
+      '/api/v1/auth/setup',
+      jsonInit('POST', { username, display_name: displayName || null, password }),
+    ),
+  login: (username: string, password: string) =>
+    request<AuthStatus>(
+      '/api/v1/auth/login',
+      jsonInit('POST', { username, password }),
+    ),
   logout: () => request<void>('/api/v1/auth/logout', { method: 'POST' }),
   changePassword: (currentPassword: string, newPassword: string) =>
     request<AuthStatus>(
@@ -204,9 +239,34 @@ export const api = {
   profile: () => request<Profile>('/api/v1/profile'),
   putProfile: (data: Partial<Profile>) =>
     request<Profile>('/api/v1/profile', jsonInit('PUT', data)),
-  device: () => request<Device>('/api/v1/device'),
-  putDevice: (data: Partial<Device>) =>
-    request<Device>('/api/v1/device', jsonInit('PUT', data)),
+  devices: () => request<Device[]>('/api/v1/devices'),
+  createDevice: (data: {
+    ble_address: string
+    label?: string | null
+    enabled?: boolean
+    profile_id?: number
+  }) => request<Device>('/api/v1/devices', jsonInit('POST', data)),
+  updateDevice: (id: number, data: Partial<Device>) =>
+    request<Device>(`/api/v1/devices/${id}`, jsonInit('PUT', data)),
+  deleteDevice: (id: number) =>
+    request<void>(`/api/v1/devices/${id}`, { method: 'DELETE' }),
+  startDiscovery: () =>
+    request<Discovery>('/api/v1/devices/discovery', { method: 'POST' }),
+  getDiscovery: () => request<Discovery>('/api/v1/devices/discovery'),
+
+  listUsers: () => request<AppUser[]>('/api/v1/users'),
+  createUser: (data: {
+    username: string
+    display_name?: string | null
+    password: string
+  }) => request<AppUser>('/api/v1/users', jsonInit('POST', data)),
+  updateUser: (id: number, data: { display_name?: string | null; enabled?: boolean }) =>
+    request<AppUser>(`/api/v1/users/${id}`, jsonInit('PUT', data)),
+  resetUserPassword: (id: number, newPassword: string) =>
+    request<AppUser>(
+      `/api/v1/users/${id}/password`,
+      jsonInit('PUT', { new_password: newPassword }),
+    ),
 
   wuSetting: () => request<WuSetting>('/api/v1/settings/wu'),
   putWuSetting: (enabled: boolean) =>

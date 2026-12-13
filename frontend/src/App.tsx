@@ -7,7 +7,7 @@ import {
   type FormEvent,
   type ReactElement,
 } from 'react'
-import { api, setUnauthorizedHandler, type CollectorStatus } from './api'
+import { api, setUnauthorizedHandler, type AppUser, type CollectorStatus } from './api'
 import Today from './Today'
 import History from './History'
 import Settings from './Settings'
@@ -98,12 +98,16 @@ export default function App() {
   const [collector, setCollector] = useState<CollectorStatus | null>(null)
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
+  const [username, setUsername] = useState('')
+  const [displayName, setDisplayName] = useState('')
+  const [currentUser, setCurrentUser] = useState<AppUser | null>(null)
   const [busy, setBusy] = useState(false)
   const [authError, setAuthError] = useState<string | null>(null)
 
   // Qualquer 401 fora do fluxo de auth derruba para o login.
   useEffect(() => {
     setUnauthorizedHandler(() => {
+      setCurrentUser(null)
       setPhase((p) => (p === 'app' ? 'login' : p))
     })
     return () => setUnauthorizedHandler(null)
@@ -115,6 +119,7 @@ export default function App() {
       .authStatus()
       .then((s) => {
         if (cancelled) return
+        setCurrentUser(s.user)
         setPhase(!s.initialized ? 'setup' : s.authenticated ? 'app' : 'login')
       })
       .catch((err: unknown) => {
@@ -181,7 +186,8 @@ export default function App() {
       }
       setBusy(true)
       try {
-        await api.setup(password)
+        const res = await api.setup(username.trim(), displayName.trim(), password)
+        setCurrentUser(res.user)
         setPassword('')
         setConfirm('')
         setPhase('app')
@@ -191,7 +197,7 @@ export default function App() {
         setBusy(false)
       }
     },
-    [password, confirm],
+    [username, displayName, password, confirm],
   )
 
   const handleLogin = useCallback(
@@ -200,7 +206,8 @@ export default function App() {
       setAuthError(null)
       setBusy(true)
       try {
-        await api.login(password)
+        const res = await api.login(username.trim(), password)
+        setCurrentUser(res.user)
         setPassword('')
         setPhase('app')
       } catch (err) {
@@ -209,7 +216,7 @@ export default function App() {
         setBusy(false)
       }
     },
-    [password],
+    [username, password],
   )
 
   if (phase === 'loading') {
@@ -230,6 +237,33 @@ export default function App() {
         busy={busy}
         error={authError}
       >
+        <Field
+          label="Usuário (login)"
+          htmlFor="setup-username"
+          hint="Letras minúsculas, números e _ . -"
+        >
+          <input
+            id="setup-username"
+            name="username"
+            required
+            autoComplete="username"
+            spellCheck={false}
+            className={inputCls}
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+          />
+        </Field>
+        <Field label="Nome de exibição" htmlFor="setup-display">
+          <input
+            id="setup-display"
+            name="display_name"
+            required
+            autoComplete="name"
+            className={inputCls}
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+          />
+        </Field>
         <Field label="Senha (mínimo 8 caracteres)" htmlFor="setup-password">
           <input
             id="setup-password"
@@ -270,6 +304,18 @@ export default function App() {
         busy={busy}
         error={bootError ?? authError}
       >
+        <Field label="Usuário" htmlFor="login-username">
+          <input
+            id="login-username"
+            name="username"
+            required
+            autoComplete="username"
+            spellCheck={false}
+            className={inputCls}
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+          />
+        </Field>
         <Field label="Senha" htmlFor="login-password">
           <input
             id="login-password"
@@ -319,8 +365,23 @@ export default function App() {
               </a>
             ))}
           </nav>
-          {collector && (
+          {currentUser && (
             <div className="mt-auto border-t border-border px-2 pt-4">
+              <p className="truncate text-sm font-medium text-ink">
+                {currentUser.display_name || currentUser.username}
+                {currentUser.role === 'admin' && (
+                  <span className="ml-2 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">
+                    Admin
+                  </span>
+                )}
+              </p>
+              <p className="mt-0.5 truncate text-[13px] text-muted">
+                @{currentUser.username}
+              </p>
+            </div>
+          )}
+          {collector && (
+            <div className="border-t border-border px-2 pt-4">
               <p className="text-[13px] font-medium text-muted">Coletor</p>
               <p className="mt-1 flex items-center gap-2 text-sm text-ink">
                 <CollectorDot state={collector.state} />
@@ -349,6 +410,11 @@ export default function App() {
                 <BrandMark className="h-8 w-8" />
                 <span className="text-lg font-semibold tracking-tight">BodyTrack</span>
               </span>
+              {currentUser && (
+                <span className="min-w-0 truncate text-[13px] text-muted">
+                  {currentUser.display_name || currentUser.username}
+                </span>
+              )}
               {collector && (
                 <span className="flex min-w-0 items-center gap-2 text-[13px] text-muted">
                   <CollectorDot state={collector.state} />
@@ -370,7 +436,15 @@ export default function App() {
               </Suspense>
             )}
             {section === 'history' && <History />}
-            {section === 'settings' && <Settings onLoggedOut={() => setPhase('login')} />}
+            {section === 'settings' && currentUser && (
+              <Settings
+                currentUser={currentUser}
+                onLoggedOut={() => {
+                  setCurrentUser(null)
+                  setPhase('login')
+                }}
+              />
+            )}
           </main>
         </div>
       </div>

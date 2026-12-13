@@ -41,6 +41,8 @@ Dados 100% sintéticos (instância demo), gerados para estas capturas:
 - **Histórico editável** — primeira medição válida do dia local vira oficial (as demais, avulsas, ficam fora das tendências); reclassificar faz troca transacional, excluir **não** promove outra em silêncio, e medições BLE são imutáveis (correção = excluir e registrar manual).
 - **Tendências honestas** — média de 7 dias de calendário sobre as oficiais, com contagem de dias com dados; dia sem dados é lacuna no gráfico, nunca zero.
 - **Exportação e backup** — CSV/JSON com proveniência completa e download consistente do banco SQLite.
+- **Multiusuário isolado** — o administrador cria contas (sem autorregistro); cada usuário tem perfil, medições, dashboard, histórico e preferências próprios. Ninguém acessa os dados de outro.
+- **Múltiplas balanças BLE** — cada usuário cadastra a própria balança (busca por descoberta subindo nela, ou MAC manual); a pesagem é roteada pelo endereço para o dono, e cadastros valem na hora, sem reiniciar o coletor.
 - **Acesso pela LAN com login local** — senha com PBKDF2, cookie `httpOnly`, HTTPS via CA local (mkcert) e serviço systemd no host.
 
 ## Como funciona
@@ -72,7 +74,7 @@ flowchart LR
 As estimativas seguem equações publicadas, com modelo, versão, unidade e **snapshot dos inputs** gravados por medição — e nunca são recalculadas em silêncio (editar o perfil não altera o passado; só a edição explícita de um registro manual regrava as dele):
 
 - **IMC** (`BMI_V1`) e **gasto energético de repouso** pela equação de **Mifflin–St Jeor (1990)** — este último só dentro do domínio populacional original (19–78 anos); fora dele (ou sem altura/idade/sexo no perfil) o valor é `null` com motivo legível na tela, nunca um número chutado.
-- A equação de **Wu (2015)** para gordura/massa livre de gordura fica **desligada por padrão** (`experimental_disabled`): não há validação clínica dela nesta balança nem compatibilidade elétrica comprovada. Pode ser ligada/desligada em **Ajustes → Métricas experimentais** (preferência salva no banco, vale na hora para registros novos) ou pela variável `BODYTRACK_ENABLE_WU_EXPERIMENTAL=1` como estado inicial; dentro dos domínios (idade 18–75, IMC 15.8–43.1), ela é calculada apenas em registros novos, sempre rotulada como experimental — e massa livre de gordura não é “músculo”.
+- A equação de **Wu (2015)** para gordura/massa livre de gordura fica **desligada por padrão** (`experimental_disabled`): não há validação clínica dela nesta balança nem compatibilidade elétrica comprovada. Pode ser ligada/desligada em **Ajustes → Métricas experimentais** (preferência salva por usuário no banco, vale na hora para registros novos) ou pela variável `BODYTRACK_ENABLE_WU_EXPERIMENTAL=1` como estado inicial; dentro dos domínios (idade 18–75, IMC 15.8–43.1), ela é calculada apenas em registros novos, sempre rotulada como experimental — e massa livre de gordura não é “músculo”.
 - **Nada de métricas sem fundamento**: sem massa muscular, água corporal, gordura visceral ou idade metabólica fabricadas.
 
 Detalhes, fontes e limitações em [`docs/BODY_COMPOSITION.md`](docs/BODY_COMPOSITION.md).
@@ -97,7 +99,7 @@ npm ci
 npm run build
 ```
 
-Abra <http://127.0.0.1:8000>: no primeiro acesso você define a senha local. Depois, em **Ajustes**, complete o perfil (altura, nascimento, parâmetro de sexo, fuso) e o endereço Bluetooth da balança — descubra-o com `bluetoothctl` (`scan on`, suba na balança e anote o dispositivo `MIBFS`) — **salve e reinicie o backend** para o coletor começar a escanear. A partir daí, cada pesagem entra sozinha.
+Abra <http://127.0.0.1:8000>: no primeiro acesso você cria o usuário administrador (usuário, nome e senha local). Depois, em **Ajustes**, complete o seu perfil (altura, nascimento, parâmetro de sexo, fuso) e cadastre a sua balança em **Ajustes → Balança** — pela busca ("Procurar balança": suba nela e selecione a encontrada) ou digitando o endereço Bluetooth (descubra com `bluetoothctl`). Cada usuário vê só as próprias balanças, e o cadastro vale na hora, sem reiniciar. A partir daí, cada pesagem entra sozinha no perfil do dono daquela balança.
 
 Testes (banco temporário, fixtures sintéticas — nenhum dado real é tocado):
 
@@ -108,7 +110,7 @@ cd backend && .venv/bin/python -m pytest -q
 | Variável | Default | Efeito |
 |---|---|---|
 | `BODYTRACK_DB_PATH` | `backend/data/bodystate.db` | caminho do SQLite |
-| `BODYTRACK_BLE_ADDRESS` | — | endereço da balança (URL/config salva na tela tem prioridade) |
+| `BODYTRACK_BLE_ADDRESS` | — | endereço inicial legado: se nenhuma balança estiver cadastrada, vira a do primeiro admin |
 | `BODYTRACK_SESSION_TIMEOUT_S` | `60` | inatividade que encerra a sessão |
 | `BODYTRACK_ENABLE_WU_EXPERIMENTAL` | desligado | estado inicial do Wu; depois alternável em Ajustes, sem reiniciar |
 | `BODYTRACK_TEST_MODE` | desligado | modo de teste explícito (nunca escaneia BLE) |
